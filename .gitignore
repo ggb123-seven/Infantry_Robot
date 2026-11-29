@@ -48,3 +48,12 @@ desktop.ini
 
 # JSONL 日志与上下文记录
 *.jsonl
+
+# Python 构建产物
+__pycache__/
+*.pyc
+
+# ROS2 工作空间构建产物
+ros2_ws/build/
+ros2_ws/install/
+ros2_ws/log/
