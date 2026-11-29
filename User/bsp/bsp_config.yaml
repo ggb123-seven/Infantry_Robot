@@ -30,3 +30,5 @@ uart:
   - instance: USART3
     name: DR16
   enabled: true
+usb:
+  enabled: true

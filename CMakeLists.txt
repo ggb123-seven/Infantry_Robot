@@ -55,9 +55,14 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     User/bsp/mm.c
     User/bsp/time.c
     User/bsp/uart.c
+    User/bsp/usb.c
 
     # User/component 源文件
+    User/component/FreeRTOS_CLI.c
+    User/component/crc16.c
+    User/component/crc8.c
     User/component/filter.c
+    User/component/frame_protocol.c
     User/component/madgwick_ahrs.c
     User/component/mixer.c
     User/component/pid.c
@@ -68,6 +73,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     User/device/can_devices.c
     User/device/bmi088.c
     User/device/dr16.c
+    User/device/host_link.c
     User/device/motor.c
     User/device/motor_rm.c
 
@@ -85,8 +91,10 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
 
     # User/task 源文件
     User/task/can_task.c
+    User/task/cli.c
     User/task/dr16_task.c
     User/task/gimbal_debug_log.c
+    User/task/host_link.c
     User/task/init.c
     User/task/ins_task.c
     User/task/motor_chassis.c

@@ -88,6 +88,8 @@ typedef enum
     TASK_INIT_SHOOT_THREAD_FAILED,                                  /* 摩擦轮任务创建失败 */
     TASK_INIT_TRIGGER_THREAD_FAILED,                                /* 拨弹任务创建失败 */
     TASK_INIT_CHASSIS_YAW_FEEDBACK_MAILBOX_FAILED,                  /* 底盘 yaw 邮箱失败 */
+    TASK_INIT_CLI_THREAD_FAILED,                                    /* 控制台任务创建失败 */
+    TASK_INIT_HOST_LINK_THREAD_FAILED,                              /* 上位机通信任务创建失败 */
 } Task_InitStatus_t;
 
 /*
@@ -106,6 +108,8 @@ typedef struct
         osThreadId_t motor_trigger;       /* 拨弹控制 */
         osThreadId_t dr16;                /* DR16 接收 */
         osThreadId_t ins;                 /* INS 采集 */
+        osThreadId_t cli;                 /* 虚拟串口控制台 */
+        osThreadId_t host_link;           /* 上位机通信 */
     } thread;
     /* 消息队列 */
     struct
@@ -141,6 +145,8 @@ extern const osThreadAttr_t attr_motor_shoot;
 extern const osThreadAttr_t attr_motor_trigger;
 extern const osThreadAttr_t attr_dr16;
 extern const osThreadAttr_t attr_ins;
+extern const osThreadAttr_t attr_cli;
+extern const osThreadAttr_t attr_host_link;
 
 /* Exported functions ------------------------------------------------------- */
 /**

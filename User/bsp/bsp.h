@@ -9,7 +9,8 @@ extern "C" {
 /* USER INCLUDE END */
 
 /* USER DEFINE BEGIN */
-
+/* 虚拟串口收到一包数据后置位的任务标志 */
+#define SIGNAL_BSP_USB_BUF_RECV (1u << 0)
 /* USER DEFINE END */
 
 #define BSP_OK (0)

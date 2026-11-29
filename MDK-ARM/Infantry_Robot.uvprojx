@@ -691,6 +691,16 @@
               <FilePath>..\User\component\user_math.c</FilePath>
             </File>
             <File>
+              <FileName>FreeRTOS_CLI.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\User\component\FreeRTOS_CLI.c</FilePath>
+            </File>
+            <File>
+              <FileName>crc16.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\User\component\crc16.c</FilePath>
+            </File>
+            <File>
               <FileName>bmi088.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\User\device\bmi088.c</FilePath>
@@ -746,6 +756,11 @@
               <FilePath>..\User\bsp\uart.c</FilePath>
             </File>
             <File>
+              <FileName>usb.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\User\bsp\usb.c</FilePath>
+            </File>
+            <File>
               <FileName>mixer.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\User\component\mixer.c</FilePath>
@@ -774,6 +789,11 @@
               <FileName>can_task.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\User\task\can_task.c</FilePath>
+            </File>
+            <File>
+              <FileName>cli.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\User\task\cli.c</FilePath>
             </File>
             <File>
               <FileName>dr16_task.c</FileName>

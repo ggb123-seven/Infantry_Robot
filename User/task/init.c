@@ -13,7 +13,9 @@
 #include "module/gimbal.h"
 #include "module/trigger.h"
 #include "task/can_task.h"
+#include "task/cli.h"
 #include "task/dr16_task.h"
+#include "task/host_link.h"
 #include "task/ins_task.h"
 #include "task/motor_chassis.h"
 #include "task/motor_gimbal.h"
@@ -255,6 +257,22 @@ static bool Task_InitCreateObjects(void)
         return false;
     }
 
+    /* 控制台只依赖 USB 虚拟串口，初始化后即可独立运行 */
+    task_runtime.init_status = TASK_INIT_CLI_THREAD_FAILED;
+    task_runtime.thread.cli = osThreadNew(Task_cli, NULL, &attr_cli);
+    if (task_runtime.thread.cli == NULL)
+    {
+        return false;
+    }
+
+    /* 上位机通信任务与控制台共用 USB 虚拟串口，只负责状态帧上报 */
+    task_runtime.init_status = TASK_INIT_HOST_LINK_THREAD_FAILED;
+    task_runtime.thread.host_link = osThreadNew(Task_host_link, NULL, &attr_host_link);
+    if (task_runtime.thread.host_link == NULL)
+    {
+        return false;
+    }
+
     /* 最后创建 DR16 接收任务，全部对象成功后才恢复调度 */
     task_runtime.init_status = TASK_INIT_DR16_THREAD_FAILED;
     task_runtime.thread.dr16 = osThreadNew(Task_dr16, NULL, &attr_dr16);
@@ -295,6 +313,22 @@ static bool Task_InitReleaseObjects(void)
             success = false;
         }
         task_runtime.thread.dr16 = NULL;
+    }
+    if (task_runtime.thread.cli != NULL)
+    {
+        if (osThreadTerminate(task_runtime.thread.cli) != osOK)
+        {
+            success = false;
+        }
+        task_runtime.thread.cli = NULL;
+    }
+    if (task_runtime.thread.host_link != NULL)
+    {
+        if (osThreadTerminate(task_runtime.thread.host_link) != osOK)
+        {
+            success = false;
+        }
+        task_runtime.thread.host_link = NULL;
     }
     if (task_runtime.thread.motor_chassis != NULL)
     {

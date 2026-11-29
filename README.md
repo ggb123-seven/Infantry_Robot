@@ -54,15 +54,21 @@ CMSIS-RTOS2。工程已完成底盘、云台、发射机构和底盘功率限制
 
 ### 系统与调试
 
-- 业务任务 7 个：CAN、底盘、云台、双摩擦轮、拨弹、DR16、INS；控制频率 500 Hz，INS 1 kHz，
-  统一使用 `osDelayUntil()` 保持周期
+- 业务任务 8 个：CAN、底盘、云台、双摩擦轮、拨弹、DR16、INS、虚拟串口控制台；控制频率 500 Hz，
+  INS 1 kHz，统一使用 `osDelayUntil()` 保持周期，控制台为事件驱动任务
 - `Task_Init` 集中创建业务任务和消息队列，全部成功后才解锁调度器，失败时回收已创建对象
 - 故障检测模块输出系统级、逐电机和 DR16 链路位域快照
 - 在线调参：`User/module/config.c` 的只读默认配置在初始化时复制到实例副本，可用 EmberProbe 运行中修改，
   每个控制周期在 Control 入口做一次快照校验后再使用
 - 500 Hz 片上调试记录（`MOTOR_GIMBAL_ENABLE_DEBUG_LOG`，64 kB 静态缓冲，默认编译关闭），
   用于角度环辨识，不参与控制计算
-- USB CDC 虚拟串口已由 CubeMX 初始化，尚未接入调试协议
+- USB CDC 虚拟串口按参考工程接入调试控制台：`User/bsp/usb.c` 管收发缓冲与任务通知，
+  `User/component/FreeRTOS_CLI.c` 负责命令解析，`User/task/cli.c` 注册 `stats`、`config`、`link` 命令并驱动读写；
+  Windows 下枚举为虚拟串口（VID 0483 / PID 5740），115200 8N1 直接连接，按一次回车出 banner 与 `rm>` 提示符
+- 同一条虚拟串口复用为上位机通信链路：DJI 风格二进制帧（`SOF 0xA5` + 长度 + 序号 + 帧头 CRC8 +
+  命令号 + 载荷 + CRC16），`User/task/host_link.c` 以 100 Hz 上报状态帧、`Task_cli` 按首字节把下行帧
+  分流给 `User/device/host_link.c`；上位机侧为 ROS2 包 `ros2_ws/src/mcu_bridge`，
+  联调脚本 `tools/mcu_link/link_test.py`，设计与字段表见 `docs/analysis/host_link_20261129.md`
 
 ## 工程结构
 

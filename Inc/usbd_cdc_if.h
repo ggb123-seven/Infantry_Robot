@@ -109,7 +109,12 @@ extern USBD_CDC_ItfTypeDef USBD_Interface_fops_FS;
 uint8_t CDC_Transmit_FS(uint8_t* Buf, uint16_t Len);
 
 /* USER CODE BEGIN EXPORTED_FUNCTIONS */
-
+/**
+ * @brief 重新挂载 CDC 接收端点，准备接收下一包
+ *
+ * @return uint8_t USBD_OK 表示已挂载，USBD_FAIL 表示设备尚未枚举
+ */
+uint8_t CDC_ReadyReceive(void);
 /* USER CODE END EXPORTED_FUNCTIONS */
 
 /**

@@ -10,6 +10,51 @@
 - 云台任务 `motor_gimbal` 使用 3072 字节静态栈，来源于历史现场中原 1024 字节栈不足的证据；修改云台控制、姿态解算、滤波或调用链后必须重新核对栈开销
 - 栈检查至少覆盖编译器 `.su` 静态栈报告、任务属性中的 `stack_size` 和已有的运行时高水位或调试采样证据；静态构建通过不等于栈安全验收
 
+## 2026-11-29 上位机通信链路（DJI 风格二进制帧 + ROS2 节点）
+
+- 选型：帧结构照抄 DJI 裁判系统串口协议（RMU 2026 V1.2.0 公开描述），`SOF 0xA5 + 长度 2 + 序号 1 + 帧头 CRC8 1 + 命令号 2 + 载荷 N + CRC16 2`，空载荷 9 字节；长度字段只表示载荷字节数
+- 未沿用参考工程 `F:\RM\未命名文件夹` 的 `Protocol_*` 裸结构体：它靠固定长度加 UART 空闲中断定界，USB CDC 没有空闲中断；且无帧头无序号无命令号，无法重同步也无法扩展
+- 新增 `User/component/crc8.{c,h}`（poly 0x31、init 0xFF，与既有 `crc16` 配套）、`User/component/frame_protocol.{c,h}`（打包 + 字节流解析状态机，校验失败只丢 1 字节重建同步）、`User/device/host_link.{c,h}`（命令快照、状态帧组包、200 ms 失联撤销）、`User/task/host_link.{c,h}`（100 Hz 状态帧上报，静态栈 1024 B）
+- 命令号取私有区间：`0x7F01` 下行命令 14 B 载荷、`0x7F02` 上行状态 42 B 载荷，整帧 23 B 与 51 B，均小于 USB 全速端点 64 B。初稿曾用 `0x0A01`/`0x0A02`，核对官方《RoboMaster 2027 通信协议 V1.0.0（20261029）》后发现 `0x0A01~0x0A06` 已被 DJI 空口帧占用（0x0A01 24 B 坐标、0x0A02 12 B 血量、0x0A03 10 B 发弹量、0x0A04 12 B 金币与状态、0x0A05 47 B 增益与装甲加固、0x0A06 6 B ASCII），已改
+- 2027 协议核对结论：帧结构、`SOF 0xA5`、5 字节帧头 + 2 字节命令 + 数据 + 2 字节 CRC16 与 2026 一致，链路层无需改动；命令长度表大改（0x0003 24 B、0x020C 2 B、0x020E 8 B、0x0121 13 B、0x0305 48 B、0x0311 60 B），兵种槽位改为 1 号重装、3/4 号步兵、7 号哨兵，2/6 号转为保留槽。将来做裁判系统接收可复用 `frame_protocol`，但长度与字段必须按 2027 表 1-1～1-46 重新建表，不能沿用 2026 长度白名单
+- 官方 2027 协议 PDF 未直接读到长度字段的逐字定义（只有二手对照资料），本实现按“长度只表示其后载荷字节数”实现；若后续实测为“整帧长度减 5”，只需改 `frame_protocol.c` 两处
+- USB 接收端点仍只由 `Task_cli` 持有：`BSP_USB_ReadPacket` 按长度取整包，首字节为 `0xA5` 或解析器持有半帧时交给 `HostLink_Feed`，否则走文本状态机；原“激活前只认回车”的两段循环合并为单循环加 `activated` 标志，行为不变
+- `User/bsp/usb.{c,h}`：新增 `BSP_USB_ReadPacket` 与 `BSP_USB_Write`，`usb_rx_len` 由 `CDC_Receive_FS` 记录本包实际字节数，`BSP_USB_ReadChar` 删除；`CDC_Receive_FS` 不再补 `\0`
+- 新增 `link` 控制台命令：在线状态、`rx_frames`/`rx_errors`/`tx_frames`、`last_rx_age_ms`、命令是否有效与最近一帧命令全字段；快照读写同在 `Task_cli` 上下文，避免跨任务撕裂读
+- 自检抓到真实缺陷：C 侧 `total_len` 漏算命令号 2 字节，CRC16 会覆写载荷末尾两字节；`FRAME_PROTOCOL_MAX_LEN` 同步由 55 修为 57。找到它的是 `tools/mcu_link/link_test.py --selftest` 对整帧长度的断言，静态复核没有发现
+- 验证：Debug 构建 0 警告，RAM 59312 B（45.25%）、FLASH 155908 B（14.87%）；`link_test.py --selftest` 通过（命令帧 23 B、状态帧载荷 42 B、坏帧丢弃与 1 字节重同步、前置垃圾字节后可找回帧头）；`arch-check --all` 仅剩既有 `User/module/gimbal.c` 1152 行
+- 烧录与实机联调（2026-11-29 下午，探针 `Horco CMSIS-DAP v2` 序列号 `332107146640`）：`program.js --execute` 输出 `Programming Finished`、`Verified OK`，ELF SHA `0edc41ab` 一致；`link_test.py --port COM25 --duration 3` 返回“链路双向正常”，解析错误 0 次，`rx_frames` 持续增长，`host_online=True`、`init_done=True`，下行命令确认可达
+- 待排查：状态帧实测 123.4 Hz，不是设计的 100 Hz。`--diag` 显示固件时间基准/墙钟 = 0.995（节拍正常）、固件自报 `tx_frames` 增量折算同为 123.4 Hz（设备真的发快了）、序号步进恒为 1 但 70/369 对相邻帧时间戳完全相同（存在同毫秒连发突发）。怀疑 `BSP_USB_Write` 端点忙时 3×10 ms 重试使循环超期，随后 `osDelayUntil()` 目标节拍已过期而连续补发；待给写失败/重试加计数确认后，改为“忙则丢本帧并顺延节拍”
+- 未完成：ROS2 侧未在真实 ROS2 环境编译（本机无 ROS2）
+- 未接入：状态帧的姿态、云台角、轮速恒为 0 并置 `telemetry_stale` 位；下行命令只进快照不接管控制。接入需先定遥测数据归属（模块实例跨任务读取有撕裂风险）与 DR16 优先级仲裁、超时安全输出，均需用户确认后再动 `User/module`
+- 设计与字段表见 `docs/analysis/host_link_20261129.md`，ROS2 话题与参数见 `ros2_ws/src/mcu_bridge/README.md`
+
+## 2026-11-29 虚拟串口控制台端到端打通与 USB 初始化缺失修复
+
+- 现场故障：烧录后主机无 `VID_0483` 设备，`hUsbDeviceFS.pData=0`、`hpcd_USB_OTG_FS.Instance=0`、`dev_state=0`，USB 外设全程未初始化
+- 根因：`.ioc` 中 `LED_RED` 任务为 `As weak`，CubeMX 把 `MX_USB_DEVICE_Init()` 生成在 `Src/freertos.c` 的 `__weak red_led_task()` 体内；`applications/red_led_task.c` 用强符号覆盖了它却没带这句初始化，于是 `--gc-sections` 把 `.text.MX_USB_DEVICE_Init` 整体回收（map 中位于 Discarded input sections），全工程零调用点
+- 参考工程对照：`F:\RM\未命名文件夹` 的 `.ioc` 是 `FREERTOS.Tasks01=defaultTask,0,128,StartDefaultTask,Default`，函数体直接生成在 `Core/Src/freertos.c`、没有强符号覆盖，`MX_USB_DEVICE_Init()` 在 `Core/Src/freertos.c:166` 正常执行，初始化完即 `osThreadTerminate(osThreadGetId())` 自杀
+- 修复（用户选定，不动 `.ioc`）：`applications/red_led_task.c` 增加 `#include "usb_device.h"`，函数体首行调用 `MX_USB_DEVICE_Init()`；`As weak` 下 CubeMX 不生成该文件，改动稳定。该文件原为 GB18030 编码，本次一并转为 UTF-8
+- 烧录验证：Debug 构建 RAM 57880 B（44.16%）、FLASH 152272 B（14.52%）；`program.js --execute` 输出 `Programming Finished` 与 `Verified OK`，片上 SHA `78e780b9…` 与 ELF 一致；`nm` 确认 `MX_USB_DEVICE_Init`/`USBD_Init`/`USBD_Start`/`HAL_PCD_Init` 已进入 `.text`
+- 运行时验证（插主机后）：`dev_state=3`（CONFIGURED）、`pClassData` 非 0、`dev_address`/`dev_config` 已分配，`hpcd_USB_OTG_FS.State=1`（READY）、`Init.dev_endpoints=4`；Windows 枚举为 `ICWkey Serial Port (COM25)`，`USB\VID_0483&PID_5740`
+- 端到端实测（COM25，115200 8N1）：发 `\r` 收到 banner 与 `rm>`；`help` 列出 `help`/`stats`/`config`；`stats` 打印 8 个任务的状态、优先级、剩余栈（ins 1372、can 352、motor_chassis 304、motor_gimbal 2072、motor_shoot 572、motor_trigger 464、dr16 688、cli 1468）与 `Heap total(B):15360 free(B):3816`；`config` 打印底盘 3 项与云台 5 项默认配置；未知命令回 `Command not recognised.`；`abc`+3 个退格+`d` 正确回显 `abcd`
+- 控制台既有行为确认：无 Tab 补全（FreeRTOS+CLI 本就不提供），输入达 64 B 上限后静默丢字符，粘贴多字符按一个 USB 包一个字符处理会截断
+- 遗留（非阻塞）：上电问候 `Please press ENTER to activate this console.` 必然丢失，因为 `Task_cli`（Normal）先于 `red_led_task`（Low）运行、此时 USB 未初始化；接终端后按一次回车即可见到 banner。若要上电即见问候，需把 `MX_USB_DEVICE_Init()` 前移到 `Task_Init` 或 `main()` 的 USER CODE 2
+
+## 2026-11-28 虚拟串口控制台按参考工程落地
+
+- 参考工程修正为 `F:\RM\未命名文件夹`；其 USB 虚拟串口是调试控制台（`bsp/usb.c` + `component/FreeRTOS_CLI` + `task/cli.c`），上位机/AI 链路走 UART + DMA（`device/ai.c`），不是 USB，故本轮只搬控制台，ROS2 二进制帧推迟到有上位机时再加
+- 新增 `User/bsp/usb.{c,h}`：`BSP_USB_ReadyReceive/ReadChar/Printf`、128 B 接收与 1024 B 发送缓冲、静态 `BSP_USB_Transmit` 端点忙 3 次重试；`User/bsp/bsp.h` 增加 `SIGNAL_BSP_USB_BUF_RECV`
+- 新增 `User/component/FreeRTOS_CLI.{c,h}`：FreeRTOS+CLI V1.0.4 原样引入，仅把 `#include "FreeRTOS_CLI.h"` 改为 `component/` 前缀
+- 新增 `User/task/cli.{c,h}`：`Task_cli` 逐字符读写循环、`rm>` 提示符、退格与回车处理，注册 `stats`（任务状态/优先级/剩余栈/堆）与 `config`（底盘与云台默认配置，浮点按定点整数输出）两个命令；`help` 由组件内置
+- 删除上一轮自造的二进制链路 `User/bsp/bsp_vcp.*`、`User/device/ros_bridge.*`、`User/device/host_link.*`、`User/device/host_protocol.h`、`User/task/comm_task.*`（均为本会话创建、未提交）；保留 `User/component/crc16.*` 供后续二进制链路复用，当前无调用、由链接器回收
+- `User/task/user_task.{c,h}` 与 `User/task/init.c`：`attr_comm` 改 `attr_cli`（静态栈 2048 字节）、`TASK_INIT_COMM_THREAD_FAILED` 改 `TASK_INIT_CLI_THREAD_FAILED`、`task_runtime.thread.cli`，失败回收路径同步
+- `Src/usbd_cdc_if.c`、`Inc/usbd_cdc_if.h` 仅改 USER CODE 区：`CDC_Init_FS` 只设置接收缓冲为 `usb_rx_buf`，`CDC_Receive_FS` 补 `\0` 后置 `SIGNAL_BSP_USB_BUF_RECV`，`CDC_Transmit_FS` 拷入 `cdc_tx_pending` 并保持 PRIMASK 临界区，新增 `CDC_ReadyReceive()`
+- 与参考工程的三处差异：`CDC_Transmit_FS`/`CDC_ReadyReceive` 增加配置态与长度上限检查（USB 复位、断开发生在中断里，控制台任务可能在枚举期间提交）、`BSP_Delay` 换 `BSP_TIME_Delay`、命令集裁掉 `cali-gyro`/`set-mech-zero`/`set-gimbal-limit`/`endian`（依赖参考工程配置存档与云台标定接口）
+- 控制台栈 2048 字节高于参考工程的 1024 字节：调用链最深 `Task_cli → BSP_USB_Printf → CDC_Transmit_FS → USBD → HAL_PCD → USB_EPStartXfer`，`.su` 实测各段 40/24/48/32/48 B，另加 `snprintf` 与 FreeRTOS_CLI 解析路径，留一倍余量
+- 验证：`cmake --build --preset Debug` 通过，RAM 56584 B（43.17%）、FLASH 144652 B（13.80%）；新增静态占用为 `usb_rx_buf` 128 B、`usb_tx_buf` 1024 B、`cdc_tx_pending` 1024 B、`cOutputBuffer` 512 B、`cli_task_stack` 2048 B；`nm` 确认 CubeMX 生成的 `UserRxBufferFS`/`UserTxBufferFS`（各 2048 B）已被 `--gc-sections` 回收；排版扫描 0 违规；`arch-check --all` 仅剩既有的 `User/module/gimbal.c` 1152 行 ARCH-5
+- 未烧录、未接 USB 主机实测：枚举、终端交互、栈高水位与命令输出均待上板验证；控制台按“一个 USB 包一个字符”设计，粘贴多字符会被截断，这是参考工程既有行为
+
 ## 2026-11-17 云台业务层 gimbal.c 两轮精简
 
 - 纯重构 `User/module/gimbal.c`：HEAD 969 行 → 第一轮 912 行 → 另一会话加入 pitch 重力前馈 983 行 → 本轮 910 行；接口、结构体字段、config.c 参数、任务层与底层未改

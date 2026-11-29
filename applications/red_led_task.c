@@ -3,6 +3,7 @@
 
 #include "cmsis_os2.h"
 #include "main.h"
+#include "usb_device.h"
 
 
 /**
@@ -11,12 +12,14 @@
   * @retval         none
   */
 /**
-  * @brief          �������
+  * @brief          红灯任务
   * @param[in]      argument: NULL
   * @retval         none
   */
 void red_led_task(void *argument)
 {
+    /* CubeMX 生成的 weak 默认实现已被本文件覆盖，USB 设备初始化必须在此重新调用 */
+    MX_USB_DEVICE_Init();
 
     while(1)
     {

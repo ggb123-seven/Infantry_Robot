@@ -22,7 +22,9 @@
 #include "usbd_cdc_if.h"
 
 /* USER CODE BEGIN INCLUDE */
+#include <string.h>
 
+#include "bsp/usb.h"
 /* USER CODE END INCLUDE */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -31,6 +33,8 @@
 
 /* USER CODE BEGIN PV */
 /* Private variables ---------------------------------------------------------*/
+/* 发送端点拥有的常驻缓冲，USB 外设读取期间调用方可以复用入参 */
+static uint8_t cdc_tx_pending[BSP_USB_MAX_TX_LEN];
 
 /* USER CODE END PV */
 
@@ -153,8 +157,8 @@ static int8_t CDC_Init_FS(void)
 {
   /* USER CODE BEGIN 3 */
   /* Set Application Buffers */
-  USBD_CDC_SetTxBuffer(&hUsbDeviceFS, UserTxBufferFS, 0);
-  USBD_CDC_SetRxBuffer(&hUsbDeviceFS, UserRxBufferFS);
+  /* 接收缓冲改由板级驱动提供，CubeMX 生成的收发缓冲不再占用 RAM */
+  USBD_CDC_SetRxBuffer(&hUsbDeviceFS, usb_rx_buf);
   return (USBD_OK);
   /* USER CODE END 3 */
 }
@@ -261,8 +265,17 @@ static int8_t CDC_Control_FS(uint8_t cmd, uint8_t* pbuf, uint16_t length)
 static int8_t CDC_Receive_FS(uint8_t* Buf, uint32_t *Len)
 {
   /* USER CODE BEGIN 6 */
-  USBD_CDC_SetRxBuffer(&hUsbDeviceFS, &Buf[0]);
-  USBD_CDC_ReceivePacket(&hUsbDeviceFS);
+  /* 记录本包实际字节数并唤醒接收任务，由任务按长度消费后重新挂载端点 */
+  uint16_t length = (uint16_t)*Len;
+  if (length > BSP_USB_MAX_RX_LEN)
+  {
+    length = BSP_USB_MAX_RX_LEN;
+  }
+  usb_rx_len = length;
+  if (gbsp_usb_alert != NULL)
+  {
+    osThreadFlagsSet(gbsp_usb_alert, SIGNAL_BSP_USB_BUF_RECV);
+  }
   return (USBD_OK);
   /* USER CODE END 6 */
 }
@@ -282,12 +295,25 @@ uint8_t CDC_Transmit_FS(uint8_t* Buf, uint16_t Len)
 {
   uint8_t result = USBD_OK;
   /* USER CODE BEGIN 7 */
+  /* USB 复位与断开发生在中断中，校验、拷贝与提交必须保持原子 */
+  uint32_t irq_state = __get_PRIMASK();
+  __disable_irq();
   USBD_CDC_HandleTypeDef *hcdc = (USBD_CDC_HandleTypeDef*)hUsbDeviceFS.pClassData;
-  if (hcdc->TxState != 0){
+  if (hUsbDeviceFS.dev_state != USBD_STATE_CONFIGURED || hcdc == NULL || Buf == NULL ||
+      Len == 0U || Len > BSP_USB_MAX_TX_LEN)
+  {
+    __set_PRIMASK(irq_state);
+    return USBD_FAIL;
+  }
+  if (hcdc->TxState != 0)
+  {
+    __set_PRIMASK(irq_state);
     return USBD_BUSY;
   }
-  USBD_CDC_SetTxBuffer(&hUsbDeviceFS, Buf, Len);
+  (void)memcpy(cdc_tx_pending, Buf, Len);
+  USBD_CDC_SetTxBuffer(&hUsbDeviceFS, cdc_tx_pending, Len);
   result = USBD_CDC_TransmitPacket(&hUsbDeviceFS);
+  __set_PRIMASK(irq_state);
   /* USER CODE END 7 */
   return result;
 }
@@ -316,7 +342,24 @@ static int8_t CDC_TransmitCplt_FS(uint8_t *Buf, uint32_t *Len, uint8_t epnum)
 }
 
 /* USER CODE BEGIN PRIVATE_FUNCTIONS_IMPLEMENTATION */
-
+/**
+ * @brief 重新挂载 CDC 接收端点，准备接收下一包
+ *
+ * @return uint8_t USBD_OK 表示已挂载，USBD_FAIL 表示设备尚未枚举
+ */
+uint8_t CDC_ReadyReceive(void)
+{
+  /* 未枚举时不挂载端点，避免在复位或断开期间准备接收 */
+  uint32_t irq_state = __get_PRIMASK();
+  __disable_irq();
+  uint8_t result = USBD_FAIL;
+  if (hUsbDeviceFS.dev_state == USBD_STATE_CONFIGURED)
+  {
+    result = USBD_CDC_ReceivePacket(&hUsbDeviceFS);
+  }
+  __set_PRIMASK(irq_state);
+  return result;
+}
 /* USER CODE END PRIVATE_FUNCTIONS_IMPLEMENTATION */
 
 /**
