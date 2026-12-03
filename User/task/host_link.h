@@ -12,6 +12,9 @@ extern "C"
 {
 #endif
 
+/* Includes ----------------------------------------------------------------- */
+#include <stdint.h>
+
 /* Exported constants ------------------------------------------------------- */
 /* 状态帧上报频率，与上位机侧发布频率一致，单位：Hz */
 #define HOST_LINK_FREQ_HZ (100U)
@@ -24,6 +27,27 @@ extern "C"
  * @return 无返回值
  */
 void Task_host_link(void *argument);
+
+/**
+ * @brief 查询状态帧周期超期重锚次数
+ *
+ * @return uint32_t 累计超期轮次
+ */
+uint32_t Task_HostLinkPeriodLate(void);
+
+/**
+ * @brief 查询单次状态帧写入的最大耗时
+ *
+ * @return uint32_t 最大耗时，单位：tick
+ */
+uint32_t Task_HostLinkTxMaxTick(void);
+
+/**
+ * @brief 查询状态帧写入失败次数
+ *
+ * @return uint32_t 累计失败次数
+ */
+uint32_t Task_HostLinkTxFail(void);
 
 #ifdef __cplusplus
 }

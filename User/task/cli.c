@@ -18,6 +18,7 @@
 #include "component/FreeRTOS_CLI.h"
 #include "device/host_link.h"
 #include "module/config.h"
+#include "task/host_link.h"
 #include "task/user_task.h"
 
 /* Private define ----------------------------------------------------------- */
@@ -455,6 +456,21 @@ static BaseType_t Command_Link(char *out_buffer, size_t len, const char *command
             (void)snprintf(out_buffer, len, "%-28s : %u %u 0x%02X\r\n", "cmd.chassis fire flags",
                            (unsigned)command->chassis_mode, (unsigned)command->fire_mode, (unsigned)command->flags);
             stage = 10U;
+            return pdPASS;
+
+        case 10:
+            (void)snprintf(out_buffer, len, "%-28s : %u\r\n", "period_late", (unsigned)Task_HostLinkPeriodLate());
+            stage = 11U;
+            return pdPASS;
+
+        case 11:
+            (void)snprintf(out_buffer, len, "%-28s : %u\r\n", "tx_max_tick", (unsigned)Task_HostLinkTxMaxTick());
+            stage = 12U;
+            return pdPASS;
+
+        case 12:
+            (void)snprintf(out_buffer, len, "%-28s : %u\r\n", "tx_fail", (unsigned)Task_HostLinkTxFail());
+            stage = 13U;
             return pdPASS;
 
         default:

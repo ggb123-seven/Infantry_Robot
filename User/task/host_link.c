@@ -27,6 +27,11 @@ typedef enum
     HOST_LINK_STAGE_REPORT,   /* 周期上报状态帧 */
 } HostLink_Stage_t;
 
+/* Private variables -------------------------------------------------------- */
+static uint32_t host_link_period_late = 0U; /* 周期超期重锚次数，累计值 */
+static uint32_t host_link_tx_max_tick = 0U; /* 单帧写入最大耗时，单位：tick */
+static uint32_t host_link_tx_fail = 0U;     /* 帧写入失败次数，累计值 */
+
 /* Exported functions ------------------------------------------------------- */
 /**
  * @brief 运行上位机通信任务
@@ -39,12 +44,10 @@ void Task_host_link(void *argument)
     (void)argument;
     static uint8_t frame[FRAME_PROTOCOL_MAX_LEN];
     HostLink_Stage_t stage = HOST_LINK_STAGE_INIT;
-    uint32_t tick = osKernelGetTickCount();
+    uint32_t deadline = osKernelGetTickCount();
 
     while (1)
     {
-        tick += HOST_LINK_PERIOD_TICK;
-
         switch (stage)
         {
             case HOST_LINK_STAGE_INIT:
@@ -70,11 +73,21 @@ void Task_host_link(void *argument)
                     status_bits |= HOST_LINK_STATUS_HOST_ONLINE;
                 }
 
-                /* 打包并提交一帧，端点忙时由 BSP 层重试，失败不阻塞下一周期 */
+                /* 打包并提交一帧，端点忙时由 BSP 层重试；写入耗时用于核对周期余量 */
                 const uint16_t length = HostLink_PackState(frame, (uint16_t)sizeof(frame), now_ms, status_bits);
                 if (length > 0U)
                 {
-                    (void)BSP_USB_Write(frame, length);
+                    const uint32_t write_start = osKernelGetTickCount();
+                    const int8_t write_result = BSP_USB_Write(frame, length);
+                    const uint32_t write_tick = (uint32_t)osKernelGetTickCount() - write_start;
+                    if (write_tick > host_link_tx_max_tick)
+                    {
+                        host_link_tx_max_tick = write_tick;
+                    }
+                    if (write_result != BSP_OK)
+                    {
+                        host_link_tx_fail++;
+                    }
                 }
                 break;
             }
@@ -85,6 +98,44 @@ void Task_host_link(void *argument)
                 break;
         }
 
-        osDelayUntil(tick);
+        /* 基准只前进一个周期；本轮已越过基准说明被阻塞过，重锚到当前时刻并跳过错过的节拍，不连续补发 */
+        deadline += HOST_LINK_PERIOD_TICK;
+        const uint32_t now_tick = osKernelGetTickCount();
+        if ((int32_t)(deadline - now_tick) <= 0)
+        {
+            host_link_period_late++;
+            deadline = now_tick + HOST_LINK_PERIOD_TICK;
+        }
+        osDelayUntil(deadline);
     }
+}
+
+/**
+ * @brief 查询状态帧周期超期重锚次数
+ *
+ * @return uint32_t 累计超期轮次
+ */
+uint32_t Task_HostLinkPeriodLate(void)
+{
+    return host_link_period_late;
+}
+
+/**
+ * @brief 查询单次状态帧写入的最大耗时
+ *
+ * @return uint32_t 最大耗时，单位：tick
+ */
+uint32_t Task_HostLinkTxMaxTick(void)
+{
+    return host_link_tx_max_tick;
+}
+
+/**
+ * @brief 查询状态帧写入失败次数
+ *
+ * @return uint32_t 累计失败次数
+ */
+uint32_t Task_HostLinkTxFail(void)
+{
+    return host_link_tx_fail;
 }
