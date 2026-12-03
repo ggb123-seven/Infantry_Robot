@@ -25,6 +25,78 @@
 #include <stdbool.h>
 #include <stddef.h>
 
+/* Private typedef ---------------------------------------------------------- */
+/* 邮箱创建项，容量固定为 1，只保留最新值 */
+typedef struct
+{
+    osMessageQueueId_t *handle;          /* 句柄在运行时对象中的位置 */
+    uint32_t msg_size;                   /* 单条消息大小，单位：字节 */
+    Task_InitStatus_t fail_status;       /* 创建失败时记录的初始化状态 */
+} Task_InitMsgq_t;
+
+/* 任务创建项 */
+typedef struct
+{
+    osThreadId_t *handle;                /* 句柄在运行时对象中的位置 */
+    osThreadFunc_t func;                 /* 任务入口 */
+    const osThreadAttr_t *attr;          /* 任务属性 */
+    Task_InitStatus_t fail_status;       /* 创建失败时记录的初始化状态 */
+} Task_InitThread_t;
+
+/* Private macro ------------------------------------------------------------ */
+#define TASK_INIT_COUNT(array) (sizeof(array) / sizeof((array)[0]))
+
+/* 邮箱项：name 为 task_runtime.msgq 中的字段名，type 为消息类型 */
+#define TASK_INIT_MSGQ(name, type, status) {&task_runtime.msgq.name, sizeof(type), (status)}
+
+/* 任务项：name 同时对应 task_runtime.thread 中的字段名和 attr_ 前缀的任务属性 */
+#define TASK_INIT_THREAD(name, entry, status) {&task_runtime.thread.name, (entry), &attr_##name, (status)}
+
+/* Private variables -------------------------------------------------------- */
+/* 邮箱按表中顺序创建，全部先于消费者任务就绪 */
+static const Task_InitMsgq_t task_init_msgq[] =
+{
+    /* 遥控状态邮箱先于 DR16 任务创建，云台使用独立遥控邮箱，避免与底盘争抢同一条消息 */
+    TASK_INIT_MSGQ(dr16_state, DR16_State_t, TASK_INIT_DR16_MAILBOX_FAILED),
+    TASK_INIT_MSGQ(dr16_gimbal_state, DR16_State_t, TASK_INIT_DR16_GIMBAL_MAILBOX_FAILED),
+    /* CAN 反馈与命令邮箱供底盘和 CAN 任务配对使用 */
+    TASK_INIT_MSGQ(can_feedback, CANDevices_Snapshot_t, TASK_INIT_CAN_FEEDBACK_MAILBOX_FAILED),
+    TASK_INIT_MSGQ(can_command, CANDevices_Command_t, TASK_INIT_CAN_COMMAND_MAILBOX_FAILED),
+    /* 两轴反馈、云台输出与惯性快照，姿态和角速度共用邮箱，避免云台读到不同周期的数据 */
+    TASK_INIT_MSGQ(gimbal_yaw_feedback, MOTOR_RM_Feedback_t, TASK_INIT_GIMBAL_YAW_FEEDBACK_MAILBOX_FAILED),
+    TASK_INIT_MSGQ(gimbal_pitch_feedback, MOTOR_RM_Feedback_t, TASK_INIT_GIMBAL_PITCH_FEEDBACK_MAILBOX_FAILED),
+    TASK_INIT_MSGQ(gimbal_output, Gimbal_Output_t, TASK_INIT_GIMBAL_OUTPUT_MAILBOX_FAILED),
+    TASK_INIT_MSGQ(gimbal_imu, Gimbal_ImuFeedback_t, TASK_INIT_GIMBAL_IMU_MAILBOX_FAILED),
+    /* 底盘在线状态与小陀螺状态共用邮箱，底盘另外独占一份 yaw 反馈，避免与云台争抢 */
+    TASK_INIT_MSGQ(chassis_gimbal, Gimbal_ChassisState_t, TASK_INIT_CHASSIS_GIMBAL_MAILBOX_FAILED),
+    TASK_INIT_MSGQ(chassis_yaw_feedback, MOTOR_RM_Feedback_t, TASK_INIT_CHASSIS_YAW_FEEDBACK_MAILBOX_FAILED),
+    /* 三路电机反馈与两个模块的命令、输出使用独立邮箱 */
+    TASK_INIT_MSGQ(shoot_fric1_feedback, MOTOR_RM_Feedback_t, TASK_INIT_SHOOT_FRIC1_FEEDBACK_MAILBOX_FAILED),
+    TASK_INIT_MSGQ(shoot_fric2_feedback, MOTOR_RM_Feedback_t, TASK_INIT_SHOOT_FRIC2_FEEDBACK_MAILBOX_FAILED),
+    TASK_INIT_MSGQ(trigger_feedback, MOTOR_RM_Feedback_t, TASK_INIT_TRIGGER_FEEDBACK_MAILBOX_FAILED),
+    TASK_INIT_MSGQ(shoot_command, Shoot_Command_t, TASK_INIT_SHOOT_COMMAND_MAILBOX_FAILED),
+    TASK_INIT_MSGQ(trigger_command, DR16_State_t, TASK_INIT_TRIGGER_COMMAND_MAILBOX_FAILED),
+    TASK_INIT_MSGQ(shoot_output, Shoot_Output_t, TASK_INIT_SHOOT_OUTPUT_MAILBOX_FAILED),
+    TASK_INIT_MSGQ(trigger_output, Trigger_Output_t, TASK_INIT_TRIGGER_OUTPUT_MAILBOX_FAILED),
+};
+
+/*
+ * 邮箱就绪后按表中顺序创建业务任务
+ * 控制台与上位机通信任务只依赖 USB 虚拟串口，DR16 接收任务最后创建
+ */
+static const Task_InitThread_t task_init_thread[] =
+{
+    TASK_INIT_THREAD(ins, INS_Task, TASK_INIT_INS_THREAD_FAILED),
+    TASK_INIT_THREAD(can, Task_can, TASK_INIT_CAN_THREAD_FAILED),
+    TASK_INIT_THREAD(motor_chassis, Task_motor_chassis, TASK_INIT_MOTOR_THREAD_FAILED),
+    TASK_INIT_THREAD(motor_gimbal, Task_motor_gimbal, TASK_INIT_GIMBAL_THREAD_FAILED),
+    TASK_INIT_THREAD(motor_shoot, Task_motor_shoot, TASK_INIT_SHOOT_THREAD_FAILED),
+    TASK_INIT_THREAD(motor_trigger, Task_motor_trigger, TASK_INIT_TRIGGER_THREAD_FAILED),
+    TASK_INIT_THREAD(cli, Task_cli, TASK_INIT_CLI_THREAD_FAILED),
+    TASK_INIT_THREAD(host_link, Task_host_link, TASK_INIT_HOST_LINK_THREAD_FAILED),
+    TASK_INIT_THREAD(dr16, Task_dr16, TASK_INIT_DR16_THREAD_FAILED),
+};
+
 /* Private function --------------------------------------------------------- */
 static bool Task_InitCreateObjects(void);
 static bool Task_InitModules(void);
@@ -84,199 +156,37 @@ void Task_Init(void *argument)
 /**
  * @brief 按依赖顺序创建 RTOS 对象
  *
+ * 每创建一个对象前先记录其失败状态，失败时 init_status 停在对应项
+ *
  * @return bool 全部对象创建成功时返回 true，否则返回 false
  */
 static bool Task_InitCreateObjects(void)
 {
-    /* 遥控状态邮箱先于 DR16 任务创建 */
-    task_runtime.init_status = TASK_INIT_DR16_MAILBOX_FAILED;
-    task_runtime.msgq.dr16_state = osMessageQueueNew(1U, sizeof(DR16_State_t), NULL);
-    if (task_runtime.msgq.dr16_state == NULL)
+    for (size_t i = 0U; i < TASK_INIT_COUNT(task_init_msgq); i++)
     {
-        return false;
+        const Task_InitMsgq_t *msgq = &task_init_msgq[i];
+
+        task_runtime.init_status = msgq->fail_status;
+        *msgq->handle = osMessageQueueNew(1U, msgq->msg_size, NULL);
+        if (*msgq->handle == NULL)
+        {
+            return false;
+        }
     }
 
-    /* 云台使用独立遥控邮箱，避免与底盘争抢同一条消息 */
-    task_runtime.init_status = TASK_INIT_DR16_GIMBAL_MAILBOX_FAILED;
-    task_runtime.msgq.dr16_gimbal_state = osMessageQueueNew(1U, sizeof(DR16_State_t), NULL);
-    if (task_runtime.msgq.dr16_gimbal_state == NULL)
+    for (size_t i = 0U; i < TASK_INIT_COUNT(task_init_thread); i++)
     {
-        return false;
+        const Task_InitThread_t *thread = &task_init_thread[i];
+
+        task_runtime.init_status = thread->fail_status;
+        *thread->handle = osThreadNew(thread->func, NULL, thread->attr);
+        if (*thread->handle == NULL)
+        {
+            return false;
+        }
     }
 
-    /* CAN 反馈与命令邮箱供底盘和 CAN 任务配对使用 */
-    task_runtime.init_status = TASK_INIT_CAN_FEEDBACK_MAILBOX_FAILED;
-    task_runtime.msgq.can_feedback = osMessageQueueNew(1U, sizeof(CANDevices_Snapshot_t), NULL);
-    if (task_runtime.msgq.can_feedback == NULL)
-    {
-        return false;
-    }
-
-    task_runtime.init_status = TASK_INIT_CAN_COMMAND_MAILBOX_FAILED;
-    task_runtime.msgq.can_command = osMessageQueueNew(1U, sizeof(CANDevices_Command_t), NULL);
-    if (task_runtime.msgq.can_command == NULL)
-    {
-        return false;
-    }
-
-    /* 两轴反馈、云台输出与惯性快照邮箱先于消费者任务创建 */
-    task_runtime.init_status = TASK_INIT_GIMBAL_YAW_FEEDBACK_MAILBOX_FAILED;
-    task_runtime.msgq.gimbal_yaw_feedback = osMessageQueueNew(1U, sizeof(MOTOR_RM_Feedback_t), NULL);
-    if (task_runtime.msgq.gimbal_yaw_feedback == NULL)
-    {
-        return false;
-    }
-    task_runtime.init_status = TASK_INIT_GIMBAL_PITCH_FEEDBACK_MAILBOX_FAILED;
-    task_runtime.msgq.gimbal_pitch_feedback = osMessageQueueNew(1U, sizeof(MOTOR_RM_Feedback_t), NULL);
-    if (task_runtime.msgq.gimbal_pitch_feedback == NULL)
-    {
-        return false;
-    }
-
-    task_runtime.init_status = TASK_INIT_GIMBAL_OUTPUT_MAILBOX_FAILED;
-    task_runtime.msgq.gimbal_output = osMessageQueueNew(1U, sizeof(Gimbal_Output_t), NULL);
-    if (task_runtime.msgq.gimbal_output == NULL)
-    {
-        return false;
-    }
-
-    /* 姿态和角速度共用邮箱，避免云台读到不同周期的数据 */
-    task_runtime.init_status = TASK_INIT_GIMBAL_IMU_MAILBOX_FAILED;
-    task_runtime.msgq.gimbal_imu = osMessageQueueNew(1U, sizeof(Gimbal_ImuFeedback_t), NULL);
-    if (task_runtime.msgq.gimbal_imu == NULL)
-    {
-        return false;
-    }
-
-    /* 底盘在线状态与小陀螺状态共用邮箱 */
-    task_runtime.init_status = TASK_INIT_CHASSIS_GIMBAL_MAILBOX_FAILED;
-    task_runtime.msgq.chassis_gimbal = osMessageQueueNew(1U, sizeof(Gimbal_ChassisState_t), NULL);
-    if (task_runtime.msgq.chassis_gimbal == NULL)
-    {
-        return false;
-    }
-
-    /* 底盘独占一份 yaw 反馈，避免与云台争抢同一邮箱 */
-    task_runtime.init_status = TASK_INIT_CHASSIS_YAW_FEEDBACK_MAILBOX_FAILED;
-    task_runtime.msgq.chassis_yaw_feedback = osMessageQueueNew(1U, sizeof(MOTOR_RM_Feedback_t), NULL);
-    if (task_runtime.msgq.chassis_yaw_feedback == NULL)
-    {
-        return false;
-    }
-
-    /* 三路电机反馈与两个模块的命令、输出使用独立邮箱 */
-    task_runtime.init_status = TASK_INIT_SHOOT_FRIC1_FEEDBACK_MAILBOX_FAILED;
-    task_runtime.msgq.shoot_fric1_feedback = osMessageQueueNew(1U, sizeof(MOTOR_RM_Feedback_t), NULL);
-    if (task_runtime.msgq.shoot_fric1_feedback == NULL)
-    {
-        return false;
-    }
-
-    task_runtime.init_status = TASK_INIT_SHOOT_FRIC2_FEEDBACK_MAILBOX_FAILED;
-    task_runtime.msgq.shoot_fric2_feedback = osMessageQueueNew(1U, sizeof(MOTOR_RM_Feedback_t), NULL);
-    if (task_runtime.msgq.shoot_fric2_feedback == NULL)
-    {
-        return false;
-    }
-
-    task_runtime.init_status = TASK_INIT_TRIGGER_FEEDBACK_MAILBOX_FAILED;
-    task_runtime.msgq.trigger_feedback = osMessageQueueNew(1U, sizeof(MOTOR_RM_Feedback_t), NULL);
-    if (task_runtime.msgq.trigger_feedback == NULL)
-    {
-        return false;
-    }
-
-    task_runtime.init_status = TASK_INIT_SHOOT_COMMAND_MAILBOX_FAILED;
-    task_runtime.msgq.shoot_command = osMessageQueueNew(1U, sizeof(Shoot_Command_t), NULL);
-    if (task_runtime.msgq.shoot_command == NULL)
-    {
-        return false;
-    }
-
-    task_runtime.init_status = TASK_INIT_TRIGGER_COMMAND_MAILBOX_FAILED;
-    task_runtime.msgq.trigger_command = osMessageQueueNew(1U, sizeof(DR16_State_t), NULL);
-    if (task_runtime.msgq.trigger_command == NULL)
-    {
-        return false;
-    }
-
-    task_runtime.init_status = TASK_INIT_SHOOT_OUTPUT_MAILBOX_FAILED;
-    task_runtime.msgq.shoot_output = osMessageQueueNew(1U, sizeof(Shoot_Output_t), NULL);
-    if (task_runtime.msgq.shoot_output == NULL)
-    {
-        return false;
-    }
-
-    task_runtime.init_status = TASK_INIT_TRIGGER_OUTPUT_MAILBOX_FAILED;
-    task_runtime.msgq.trigger_output = osMessageQueueNew(1U, sizeof(Trigger_Output_t), NULL);
-    if (task_runtime.msgq.trigger_output == NULL)
-    {
-        return false;
-    }
-
-    /* 邮箱就绪后按依赖顺序创建业务任务 */
-    task_runtime.init_status = TASK_INIT_INS_THREAD_FAILED;
-    task_runtime.thread.ins = osThreadNew(INS_Task, NULL, &attr_ins);
-    if (task_runtime.thread.ins == NULL)
-    {
-        return false;
-    }
-
-    task_runtime.init_status = TASK_INIT_CAN_THREAD_FAILED;
-    task_runtime.thread.can = osThreadNew(Task_can, NULL, &attr_can);
-    if (task_runtime.thread.can == NULL)
-    {
-        return false;
-    }
-
-    task_runtime.init_status = TASK_INIT_MOTOR_THREAD_FAILED;
-    task_runtime.thread.motor_chassis = osThreadNew(Task_motor_chassis, NULL, &attr_motor_chassis);
-    if (task_runtime.thread.motor_chassis == NULL)
-    {
-        return false;
-    }
-
-    task_runtime.init_status = TASK_INIT_GIMBAL_THREAD_FAILED;
-    task_runtime.thread.motor_gimbal = osThreadNew(Task_motor_gimbal, NULL, &attr_motor_gimbal);
-    if (task_runtime.thread.motor_gimbal == NULL)
-    {
-        return false;
-    }
-
-    task_runtime.init_status = TASK_INIT_SHOOT_THREAD_FAILED;
-    task_runtime.thread.motor_shoot = osThreadNew(Task_motor_shoot, NULL, &attr_motor_shoot);
-    if (task_runtime.thread.motor_shoot == NULL)
-    {
-        return false;
-    }
-
-    task_runtime.init_status = TASK_INIT_TRIGGER_THREAD_FAILED;
-    task_runtime.thread.motor_trigger = osThreadNew(Task_motor_trigger, NULL, &attr_motor_trigger);
-    if (task_runtime.thread.motor_trigger == NULL)
-    {
-        return false;
-    }
-
-    /* 控制台只依赖 USB 虚拟串口，初始化后即可独立运行 */
-    task_runtime.init_status = TASK_INIT_CLI_THREAD_FAILED;
-    task_runtime.thread.cli = osThreadNew(Task_cli, NULL, &attr_cli);
-    if (task_runtime.thread.cli == NULL)
-    {
-        return false;
-    }
-
-    /* 上位机通信任务与控制台共用 USB 虚拟串口，只负责状态帧上报 */
-    task_runtime.init_status = TASK_INIT_HOST_LINK_THREAD_FAILED;
-    task_runtime.thread.host_link = osThreadNew(Task_host_link, NULL, &attr_host_link);
-    if (task_runtime.thread.host_link == NULL)
-    {
-        return false;
-    }
-
-    /* 最后创建 DR16 接收任务，全部对象成功后才恢复调度 */
-    task_runtime.init_status = TASK_INIT_DR16_THREAD_FAILED;
-    task_runtime.thread.dr16 = osThreadNew(Task_dr16, NULL, &attr_dr16);
-    return task_runtime.thread.dr16 != NULL;
+    return true;
 }
 
 /**
@@ -305,217 +215,35 @@ static bool Task_InitReleaseObjects(void)
 {
     bool success = true;
 
-    /* 先终止尚未获得调度机会的业务任务，再删除其依赖的邮箱 */
-    if (task_runtime.thread.dr16 != NULL)
+    /* 先按创建逆序终止尚未获得调度机会的业务任务，再删除其依赖的邮箱 */
+    for (size_t i = TASK_INIT_COUNT(task_init_thread); i > 0U; i--)
     {
-        if (osThreadTerminate(task_runtime.thread.dr16) != osOK)
+        osThreadId_t *handle = task_init_thread[i - 1U].handle;
+
+        if (*handle != NULL)
         {
-            success = false;
+            if (osThreadTerminate(*handle) != osOK)
+            {
+                success = false;
+            }
+            *handle = NULL;
         }
-        task_runtime.thread.dr16 = NULL;
     }
-    if (task_runtime.thread.cli != NULL)
+
+    /* 业务任务全部终止后，再按创建逆序回收邮箱 */
+    for (size_t i = TASK_INIT_COUNT(task_init_msgq); i > 0U; i--)
     {
-        if (osThreadTerminate(task_runtime.thread.cli) != osOK)
+        osMessageQueueId_t *handle = task_init_msgq[i - 1U].handle;
+
+        if (*handle != NULL)
         {
-            success = false;
+            if (osMessageQueueDelete(*handle) != osOK)
+            {
+                success = false;
+            }
+            *handle = NULL;
         }
-        task_runtime.thread.cli = NULL;
     }
-    if (task_runtime.thread.host_link != NULL)
-    {
-        if (osThreadTerminate(task_runtime.thread.host_link) != osOK)
-        {
-            success = false;
-        }
-        task_runtime.thread.host_link = NULL;
-    }
-    if (task_runtime.thread.motor_chassis != NULL)
-    {
-        if (osThreadTerminate(task_runtime.thread.motor_chassis) != osOK)
-        {
-            success = false;
-        }
-        task_runtime.thread.motor_chassis = NULL;
-    }
-    if (task_runtime.thread.motor_gimbal != NULL)
-    {
-        if (osThreadTerminate(task_runtime.thread.motor_gimbal) != osOK)
-        {
-            success = false;
-        }
-        task_runtime.thread.motor_gimbal = NULL;
-    }
-    if (task_runtime.thread.motor_trigger != NULL)
-    {
-        if (osThreadTerminate(task_runtime.thread.motor_trigger) != osOK)
-        {
-            success = false;
-        }
-        task_runtime.thread.motor_trigger = NULL;
-    }
-    if (task_runtime.thread.motor_shoot != NULL)
-    {
-        if (osThreadTerminate(task_runtime.thread.motor_shoot) != osOK)
-        {
-            success = false;
-        }
-        task_runtime.thread.motor_shoot = NULL;
-    }
-    if (task_runtime.thread.can != NULL)
-    {
-        if (osThreadTerminate(task_runtime.thread.can) != osOK)
-        {
-            success = false;
-        }
-        task_runtime.thread.can = NULL;
-    }
-    if (task_runtime.thread.ins != NULL)
-    {
-        if (osThreadTerminate(task_runtime.thread.ins) != osOK)
-        {
-            success = false;
-        }
-        task_runtime.thread.ins = NULL;
-    }
-    /* 业务任务终止后统一回收其反馈、命令与输出邮箱 */
-    if (task_runtime.msgq.trigger_output != NULL)
-    {
-        if (osMessageQueueDelete(task_runtime.msgq.trigger_output) != osOK)
-        {
-            success = false;
-        }
-        task_runtime.msgq.trigger_output = NULL;
-    }
-    if (task_runtime.msgq.shoot_output != NULL)
-    {
-        if (osMessageQueueDelete(task_runtime.msgq.shoot_output) != osOK)
-        {
-            success = false;
-        }
-        task_runtime.msgq.shoot_output = NULL;
-    }
-    if (task_runtime.msgq.trigger_command != NULL)
-    {
-        if (osMessageQueueDelete(task_runtime.msgq.trigger_command) != osOK)
-        {
-            success = false;
-        }
-        task_runtime.msgq.trigger_command = NULL;
-    }
-    if (task_runtime.msgq.shoot_command != NULL)
-    {
-        if (osMessageQueueDelete(task_runtime.msgq.shoot_command) != osOK)
-        {
-            success = false;
-        }
-        task_runtime.msgq.shoot_command = NULL;
-    }
-    if (task_runtime.msgq.trigger_feedback != NULL)
-    {
-        if (osMessageQueueDelete(task_runtime.msgq.trigger_feedback) != osOK)
-        {
-            success = false;
-        }
-        task_runtime.msgq.trigger_feedback = NULL;
-    }
-    if (task_runtime.msgq.shoot_fric2_feedback != NULL)
-    {
-        if (osMessageQueueDelete(task_runtime.msgq.shoot_fric2_feedback) != osOK)
-        {
-            success = false;
-        }
-        task_runtime.msgq.shoot_fric2_feedback = NULL;
-    }
-    if (task_runtime.msgq.shoot_fric1_feedback != NULL)
-    {
-        if (osMessageQueueDelete(task_runtime.msgq.shoot_fric1_feedback) != osOK)
-        {
-            success = false;
-        }
-        task_runtime.msgq.shoot_fric1_feedback = NULL;
-    }
-    if (task_runtime.msgq.chassis_yaw_feedback != NULL)
-    {
-        if (osMessageQueueDelete(task_runtime.msgq.chassis_yaw_feedback) != osOK)
-        {
-            success = false;
-        }
-        task_runtime.msgq.chassis_yaw_feedback = NULL;
-    }
-    if (task_runtime.msgq.chassis_gimbal != NULL)
-    {
-        if (osMessageQueueDelete(task_runtime.msgq.chassis_gimbal) != osOK)
-        {
-            success = false;
-        }
-        task_runtime.msgq.chassis_gimbal = NULL;
-    }
-    if (task_runtime.msgq.can_command != NULL)
-    {
-        if (osMessageQueueDelete(task_runtime.msgq.can_command) != osOK)
-        {
-            success = false;
-        }
-        task_runtime.msgq.can_command = NULL;
-    }
-    /* 任一后续对象创建失败时，也回收惯性反馈、云台输出与两路电机反馈邮箱 */
-    if (task_runtime.msgq.gimbal_imu != NULL)
-    {
-        if (osMessageQueueDelete(task_runtime.msgq.gimbal_imu) != osOK)
-        {
-            success = false;
-        }
-        task_runtime.msgq.gimbal_imu = NULL;
-    }
-    if (task_runtime.msgq.gimbal_output != NULL)
-    {
-        if (osMessageQueueDelete(task_runtime.msgq.gimbal_output) != osOK)
-        {
-            success = false;
-        }
-        task_runtime.msgq.gimbal_output = NULL;
-    }
-    if (task_runtime.msgq.gimbal_pitch_feedback != NULL)
-    {
-        if (osMessageQueueDelete(task_runtime.msgq.gimbal_pitch_feedback) != osOK)
-        {
-            success = false;
-        }
-        task_runtime.msgq.gimbal_pitch_feedback = NULL;
-    }
-    if (task_runtime.msgq.gimbal_yaw_feedback != NULL)
-    {
-        if (osMessageQueueDelete(task_runtime.msgq.gimbal_yaw_feedback) != osOK)
-        {
-            success = false;
-        }
-        task_runtime.msgq.gimbal_yaw_feedback = NULL;
-    }
-    if (task_runtime.msgq.can_feedback != NULL)
-    {
-        if (osMessageQueueDelete(task_runtime.msgq.can_feedback) != osOK)
-        {
-            success = false;
-        }
-        task_runtime.msgq.can_feedback = NULL;
-    }
-    /* 遥控分发邮箱同样由初始化任务回收 */
-    if (task_runtime.msgq.dr16_gimbal_state != NULL)
-    {
-        if (osMessageQueueDelete(task_runtime.msgq.dr16_gimbal_state) != osOK)
-        {
-            success = false;
-        }
-        task_runtime.msgq.dr16_gimbal_state = NULL;
-    }
-    if (task_runtime.msgq.dr16_state != NULL)
-    {
-        if (osMessageQueueDelete(task_runtime.msgq.dr16_state) != osOK)
-        {
-            success = false;
-        }
-        task_runtime.msgq.dr16_state = NULL;
-    }
+
     return success;
 }
