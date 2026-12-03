@@ -21,14 +21,6 @@ static uint32_t FaultDetect_EvaluateChassisMotor(const Chassis_t *chassis, uint3
 static void FaultDetect_UpdateMotorCounters(FaultDetect_Snapshot_t *fault_snapshot, uint32_t motor_fault_flags);
 
 /* Exported functions ------------------------------------------------------- */
-/**
- * @brief 汇总底盘 CAN 设备快照与控制实例中的故障状态
- *
- * @param can_snapshot 本周期 CAN 设备快照
- * @param chassis 本周期底盘控制实例
- * @param fault_snapshot 待写入的故障检测快照
- * @return 无返回值
- */
 void FaultDetect_UpdateMotorChassis(const CANDevices_Snapshot_t *can_snapshot,
                                     const Chassis_t *chassis,
                                     FaultDetect_Snapshot_t *fault_snapshot)
@@ -62,14 +54,6 @@ void FaultDetect_UpdateMotorChassis(const CANDevices_Snapshot_t *can_snapshot,
     fault_snapshot->has_fault = fault_snapshot->system_fault_flags != FAULT_DETECT_SYSTEM_NONE;
 }
 
-/**
- * @brief 汇总 DR16 在线状态与 UART 字节流状态
- *
- * @param dr16_state DR16 接收器状态快照
- * @param stream_running UART 字节流当前运行时为 true
- * @param fault_snapshot 待写入的 DR16 故障检测快照
- * @return 无返回值
- */
 void FaultDetect_UpdateDR16(const DR16_State_t *dr16_state, bool stream_running,
                             FaultDetect_DR16Snapshot_t *fault_snapshot)
 {

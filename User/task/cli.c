@@ -88,12 +88,6 @@ static const CLI_Command_Definition_t command_table[] =
 };
 
 /* Exported functions ------------------------------------------------------- */
-/**
- * @brief 运行虚拟串口控制台任务
- *
- * @param argument 任务参数，本任务不使用
- * @return 无返回值
- */
 void Task_cli(void *argument)
 {
     (void)argument;

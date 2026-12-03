@@ -235,13 +235,6 @@ static void Feeder_UpdateSingle(Feeder_t *feeder, Feeder_Internal_t *internal,
 }
 
 /* Exported functions ------------------------------------------------------- */
-/**
- * @brief 复制默认拨弹配置并建立指向持久快照的 PID 参数引用
- *
- * @param feeder 拨弹实例
- * @param frequency_hz 控制频率，单位：Hz
- * @return int8_t 初始化成功返回 0，否则返回 -1
- */
 int8_t Feeder_Init(Feeder_t *feeder, float frequency_hz)
 {
     Feeder_Internal_t *internal = &feeder_internal;
@@ -285,15 +278,6 @@ int8_t Feeder_Init(Feeder_t *feeder, float frequency_hz)
     return internal->initialized ? 0 : -1;
 }
 
-/**
- * @brief 在反馈入口接收驱动已校验完整性的物理量
- *
- * @param feeder 拨弹实例
- * @param feedback 输出轴反馈
- * @param received 驱动本周期取得新帧时为 true
- * @param now_us 读取反馈后的完整单调微秒时间
- * @return 无返回值
- */
 void Feeder_UpdateFeedback(Feeder_t *feeder, const MOTOR_RM_Feedback_t *feedback, bool received, uint64_t now_us)
 {
     Feeder_Internal_t *internal = &feeder_internal;
@@ -327,14 +311,6 @@ void Feeder_UpdateFeedback(Feeder_t *feeder, const MOTOR_RM_Feedback_t *feedback
     }
 }
 
-/**
- * @brief 校验周期配置，按在线使能执行速度环、单角度环或逐发串级控制
- *
- * @param feeder 拨弹实例
- * @param command 本周期拨弹命令，无命令时传 NULL，按离线档处理
- * @param period_s 实测控制周期，单位：s
- * @return 无返回值
- */
 void Feeder_Control(Feeder_t *feeder, const Feeder_Command_t *command, float period_s)
 {
     Feeder_Internal_t *internal = &feeder_internal;
@@ -533,12 +509,6 @@ void Feeder_Control(Feeder_t *feeder, const Feeder_Command_t *command, float per
     }
 }
 
-/**
- * @brief 以运行状态作为唯一输出闸门
- *
- * @param feeder 拨弹实例
- * @return float 运行时的转子侧电流，其他状态为 0 A
- */
 float Feeder_DumpOutput(const Feeder_t *feeder)
 {
     return feeder->state == FEEDER_RUNNING ? feeder->output_current_a : 0.0f;

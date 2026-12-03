@@ -43,12 +43,6 @@ static Cmd_Feeder_t trigger_command_context;
 static Shoot_Command_t MotorTrigger_ParseShootCommand(Feeder_CmdMode_t feeder_mode);
 
 /* Exported functions ------------------------------------------------------- */
-/**
- * @brief 周期编排拨弹遥控、反馈控制及摩擦轮联动命令发布
- *
- * @param argument 任务参数，本任务不使用
- * @return 无返回值
- */
 void Task_motor_trigger(void *argument)
 {
     (void)argument;

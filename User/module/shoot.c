@@ -45,14 +45,6 @@ static bool Shoot_ConfigValid(const Shoot_Config_t *config, float frequency_hz)
 }
 
 /* Exported functions ------------------------------------------------------- */
-/**
- * @brief 复制摩擦轮配置并初始化两个速度控制器
- *
- * @param shoot 双摩擦轮实例，初始化后不得整体复制
- * @param config 默认配置
- * @param frequency_hz 控制频率，单位：Hz
- * @return int8_t 成功返回 0，失败返回 -1 并保留两轮零输出
- */
 int8_t Shoot_Init(Shoot_t *shoot, const Shoot_Config_t *config, float frequency_hz)
 {
     /* 初始化失败保留故障状态与零电流，两轮源时间分别从无反馈开始 */
@@ -84,15 +76,6 @@ int8_t Shoot_Init(Shoot_t *shoot, const Shoot_Config_t *config, float frequency_
     return 0;
 }
 
-/**
- * @brief 独立接纳两轮新反馈并检查各自的缓存时效
- *
- * @param shoot 双摩擦轮实例
- * @param fric1 第一轮新反馈，空指针时仅检查该轮缓存是否超时
- * @param fric2 第二轮新反馈，空指针时仅检查该轮缓存是否超时
- * @param now_us 读取两路反馈后的完整单调时刻，单位：us
- * @return 无返回值
- */
 void Shoot_UpdateFeedback(Shoot_t *shoot, const MOTOR_RM_Feedback_t *fric1,
                           const MOTOR_RM_Feedback_t *fric2, uint64_t now_us)
 {
@@ -127,14 +110,6 @@ void Shoot_UpdateFeedback(Shoot_t *shoot, const MOTOR_RM_Feedback_t *fric1,
     }
 }
 
-/**
- * @brief 推进双轮状态机，经一秒目标斜坡执行两个独立速度闭环
- *
- * @param shoot 双摩擦轮实例
- * @param command 双轮连续速度命令，失能或空指针立即撤驱
- * @param period_s 实测控制周期，单位：s
- * @return 无返回值
- */
 void Shoot_Control(Shoot_t *shoot, const Shoot_Command_t *command, float period_s)
 {
     /* 两轮共享同一份入口快照，避免本周期混用 EmberProbe 写入前后的配置 */
@@ -242,13 +217,6 @@ void Shoot_Control(Shoot_t *shoot, const Shoot_Command_t *command, float period_
     }
 }
 
-/**
- * @brief 按双摩擦轮运行状态导出本周期电流或零
- *
- * @param shoot 已初始化或已运行的双摩擦轮实例
- * @param output 两轮电流，单位：A
- * @return 无返回值
- */
 void Shoot_DumpOutput(const Shoot_t *shoot, Shoot_Output_t *output)
 {
     const bool active = shoot->state == SHOOT_RUNNING || shoot->state == SHOOT_RAMPING;

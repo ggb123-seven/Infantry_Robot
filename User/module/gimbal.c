@@ -951,14 +951,6 @@ static void Gimbal_UpdateImu(Gimbal_t *gimbal, Gimbal_Internal_t *internal, cons
 }
 
 /* Exported functions ------------------------------------------------------- */
-/**
- * @brief 复制配置并初始化两轴 PID 与模块私有状态
- *
- * @param gimbal 云台实例
- * @param config 默认配置
- * @param frequency_hz 控制频率，单位：Hz
- * @return int8_t 成功返回 0，失败返回 -1 并保持两轴零输出
- */
 int8_t Gimbal_Init(Gimbal_t *gimbal, const Gimbal_Config_t *config, float frequency_hz)
 {
     /* 先复制配置并清除公开观测与模块私有历史，任一失败路径都保持两轴零输出 */
@@ -994,16 +986,6 @@ int8_t Gimbal_Init(Gimbal_t *gimbal, const Gimbal_Config_t *config, float freque
     return 0;
 }
 
-/**
- * @brief 接纳两轴电机反馈与共享惯性快照
- *
- * @param gimbal 云台实例
- * @param yaw_motor 本周期 yaw 电机反馈，无新帧时为 NULL
- * @param pitch_motor 本周期 pitch 电机反馈，无新帧时为 NULL
- * @param imu 本周期惯性快照，无新帧时为 NULL
- * @param now_us 当前单调时刻，单位：us
- * @return 无返回值
- */
 void Gimbal_UpdateFeedback(Gimbal_t *gimbal, const MOTOR_RM_Feedback_t *yaw_motor,
                            const MOTOR_RM_Feedback_t *pitch_motor, const Gimbal_ImuFeedback_t *imu, uint64_t now_us)
 {
@@ -1016,15 +998,6 @@ void Gimbal_UpdateFeedback(Gimbal_t *gimbal, const MOTOR_RM_Feedback_t *yaw_moto
     Gimbal_UpdateImu(gimbal, &gimbal_internal, imu, now_us);
 }
 
-/**
- * @brief 在入口校验配置快照与周期，解析命令并推进两轴状态机
- *
- * @param gimbal 云台实例
- * @param command 归一化云台命令，无命令时为 NULL，按主动待机处理
- * @param chassis_state 底盘状态，用于悬空带转检测
- * @param period_s 实测控制周期，单位：s
- * @return 无返回值
- */
 void Gimbal_Control(Gimbal_t *gimbal, const Gimbal_Command_t *command, Gimbal_ChassisState_t chassis_state,
                     float period_s)
 {
@@ -1135,13 +1108,6 @@ void Gimbal_Control(Gimbal_t *gimbal, const Gimbal_Command_t *command, Gimbal_Ch
     gimbal->mode = mode;
 }
 
-/**
- * @brief 按轴状态导出本周期两轴电流或零
- *
- * @param gimbal 云台实例
- * @param output 两轴电流，单位：A
- * @return 无返回值
- */
 void Gimbal_DumpOutput(const Gimbal_t *gimbal, Gimbal_Output_t *output)
 {
     /* 唯一输出闸门按轴状态放行，只使用本周期已采纳方向，不读取 EmberProbe 可写配置 */

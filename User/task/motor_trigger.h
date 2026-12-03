@@ -30,7 +30,7 @@ extern Feeder_Command_t feeder_command;
 
 /* Exported functions ------------------------------------------------------- */
 /**
- * @brief 周期编排拨弹遥控、反馈、速度控制与电流邮箱发布
+ * @brief 周期编排拨弹遥控、反馈与控制，发布拨弹电流和摩擦轮联动命令
  *
  * @param argument 任务参数，本任务不使用
  * @return 无返回值

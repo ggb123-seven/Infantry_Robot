@@ -19,13 +19,6 @@ static float Power_SolveCurrent(const Power_Config_t *config, float speed_rad_s,
                                  float current_a);
 
 /* Exported functions ------------------------------------------------------- */
-/**
- * @brief 复制配置并校验功率模型参数
- *
- * @param power 待初始化的功率限制实例
- * @param config 默认配置
- * @return int8_t 成功返回 0，配置非法返回 -1
- */
 int8_t Power_Init(Power_t *power, const Power_Config_t *config)
 {
     /* 复制配置并初始化观测字段，底盘实例已由调用方清空 */
@@ -39,14 +32,6 @@ int8_t Power_Init(Power_t *power, const Power_Config_t *config)
     return power->initialized ? 0 : -1;
 }
 
-/**
- * @brief 按功率上限重新分配四轮电流，原地写回
- *
- * @param power 功率限制实例
- * @param wheels 四轮功率环输入
- * @param current_a 四轮电流指令，单位：A，原地写回
- * @return 无返回值
- */
 void Power_Limit(Power_t *power, const Power_WheelInput_t *wheels, float *current_a)
 {
     /* 入口快照：调试器异步写入配置，本周期只使用复制值 */

@@ -55,15 +55,6 @@ static void Chassis_RunWheel(Chassis_Wheel_t *wheel, const Chassis_Config_t *con
                              float feedforward_gain);
 
 /* Exported functions ------------------------------------------------------- */
-/**
- * @brief 复制配置并初始化运动学、跟随 PID、四轮 PID 与滤波器
- *
- * @param chassis 待初始化的底盘实例，初始化后不得整体复制
- * @param config 默认配置
- * @param power_config 功率限制默认配置
- * @param frequency_hz 控制采样频率，单位：Hz
- * @return int8_t 成功返回 0，失败返回 -1 并保持未初始化和零输出
- */
 int8_t Chassis_Init(Chassis_t *chassis, const Chassis_Config_t *config, const Power_Config_t *power_config,
                     float frequency_hz)
 {
@@ -123,13 +114,6 @@ int8_t Chassis_Init(Chassis_t *chassis, const Chassis_Config_t *config, const Po
     return 0;
 }
 
-/**
- * @brief 从 CAN 快照更新四轮实测转速
- *
- * @param chassis 底盘实例
- * @param can 本周期 CAN 快照，无新消息时为 NULL，缺失或无效反馈写入 NaN
- * @return 无返回值
- */
 void Chassis_UpdateFeedback(Chassis_t *chassis, const CANDevices_Snapshot_t *can)
 {
     /* 设备整数协议换算保证数值有限，此处只接纳本周期更新成功且在线的反馈 */
@@ -141,16 +125,6 @@ void Chassis_UpdateFeedback(Chassis_t *chassis, const CANDevices_Snapshot_t *can
     }
 }
 
-/**
- * @brief 校验云台机械反馈并更新相对车头角度及相对角速度
- *
- * @param chassis 底盘实例
- * @param feedback 最近 yaw 反馈，没有缓存时为 NULL
- * @param now_us 单调微秒时间
- * @param zero_deg 已标定的方向修正后编码器零点，单位：度
- * @param reversed 编码器方向修正开关
- * @return 无返回值
- */
 void Chassis_UpdateGimbalFeedback(Chassis_t *chassis, const MOTOR_RM_Feedback_t *feedback,
                                    uint64_t now_us, float zero_deg, bool reversed)
 {
@@ -175,14 +149,6 @@ void Chassis_UpdateGimbalFeedback(Chassis_t *chassis, const MOTOR_RM_Feedback_t 
     chassis_internal.yaw_feedback_valid = true;
 }
 
-/**
- * @brief 推进底盘模式和每轮状态机并计算电流
- *
- * @param chassis 底盘实例
- * @param command 归一化控制命令，无命令时为 NULL，非法命令按待机处理
- * @param period_s 实测控制周期，单位：s
- * @return 无返回值
- */
 void Chassis_Control(Chassis_t *chassis, const Chassis_Command_t *command, float period_s)
 {
     /* 初始化失败的实例没有可复位控制器，输出由既有待机状态统一阻断 */
@@ -329,13 +295,6 @@ void Chassis_Control(Chassis_t *chassis, const Chassis_Command_t *command, float
     chassis->mode = next_mode;
 }
 
-/**
- * @brief 导出四路电流，保留调用方设置的命令序号
- *
- * @param chassis 底盘实例，未初始化时输出全零
- * @param output CAN 电流命令，仅写 current_a[0~3]
- * @return 无返回值
- */
 void Chassis_DumpOutput(const Chassis_t *chassis, CANDevices_Command_t *output)
 {
     /* 数值与限幅已在计算出口处理，最终只按运行状态决定是否向通信任务输出 */
@@ -347,12 +306,6 @@ void Chassis_DumpOutput(const Chassis_t *chassis, CANDevices_Command_t *output)
     }
 }
 
-/**
- * @brief 查询本周期是否至少一轮取得有效在线反馈，接口说明见头文件
- *
- * @param chassis 已完成本周期反馈更新的底盘实例
- * @return bool 任一轮实测转速有效时返回 true
- */
 bool Chassis_HasOnlineWheel(const Chassis_t *chassis)
 {
     /* 反馈入口已把离线、更新失败及缺少快照的轮速写为非数值，此处不重复检查 CAN 状态 */

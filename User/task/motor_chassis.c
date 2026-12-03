@@ -51,12 +51,6 @@ static bool MotorChassis_PublishCommand(const CANDevices_Command_t *command);
 static bool MotorChassis_PublishState(void);
 
 /* Exported functions ------------------------------------------------------- */
-/**
- * @brief 初始化底盘模块并周期执行反馈读取、控制计算和电流发布
- *
- * @param argument 任务参数，本任务不使用
- * @return 无返回值
- */
 void Task_motor_chassis(void *argument)
 {
     (void)argument;

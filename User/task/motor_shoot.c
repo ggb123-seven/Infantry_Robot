@@ -25,12 +25,6 @@ Shoot_Command_t shoot_command;
 static uint64_t command_time_us;
 
 /* Exported functions ------------------------------------------------------- */
-/**
- * @brief 周期编排双摩擦轮反馈、速度控制与电流邮箱发布
- *
- * @param argument 任务参数，本任务不使用
- * @return 无返回值
- */
 void Task_motor_shoot(void *argument)
 {
     (void)argument;

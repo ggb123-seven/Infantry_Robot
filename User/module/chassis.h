@@ -125,7 +125,7 @@ void Chassis_UpdateFeedback(Chassis_t *chassis, const CANDevices_Snapshot_t *can
  * @brief 推进底盘模式和每轮状态机并计算电流
  *
  * @param chassis 底盘实例
- * @param command 归一化控制命令，无命令时传 NULL，跟随及自旋平移使用云台坐标
+ * @param command 归一化控制命令，无命令时传 NULL，非法命令按待机处理，跟随及自旋平移使用云台坐标
  * @param period_s 实测控制周期，单位：s，须在 (0, 0.1] 内
  * @return 无返回值
  */

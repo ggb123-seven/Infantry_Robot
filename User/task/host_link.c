@@ -33,12 +33,6 @@ static uint32_t host_link_tx_max_tick = 0U; /* 单帧写入最大耗时，单位
 static uint32_t host_link_tx_fail = 0U;     /* 帧写入失败次数，累计值 */
 
 /* Exported functions ------------------------------------------------------- */
-/**
- * @brief 运行上位机通信任务
- *
- * @param argument 任务参数，本任务不使用
- * @return 无返回值
- */
 void Task_host_link(void *argument)
 {
     (void)argument;
@@ -110,31 +104,16 @@ void Task_host_link(void *argument)
     }
 }
 
-/**
- * @brief 查询状态帧周期超期重锚次数
- *
- * @return uint32_t 累计超期轮次
- */
 uint32_t Task_HostLinkPeriodLate(void)
 {
     return host_link_period_late;
 }
 
-/**
- * @brief 查询单次状态帧写入的最大耗时
- *
- * @return uint32_t 最大耗时，单位：tick
- */
 uint32_t Task_HostLinkTxMaxTick(void)
 {
     return host_link_tx_max_tick;
 }
 
-/**
- * @brief 查询状态帧写入失败次数
- *
- * @return uint32_t 累计失败次数
- */
 uint32_t Task_HostLinkTxFail(void)
 {
     return host_link_tx_fail;

@@ -29,12 +29,6 @@ static int8_t gimbal_output_status = CAN_DEVICES_NOT_INITIALIZED;
 static int8_t shoot_output_status = CAN_DEVICES_NOT_INITIALIZED;
 
 /* Exported functions ------------------------------------------------------- */
-/**
- * @brief 运行 CAN 设备反馈采集和电流命令发送任务
- *
- * @param argument 任务参数，本任务不使用
- * @return 无返回值
- */
 void Task_can(void *argument)
 {
     (void)argument;
@@ -91,11 +85,6 @@ void Task_can(void *argument)
     }
 }
 
-/**
- * @brief 初始化 CAN 设备集合
- *
- * @return bool 总线可运行时返回 true，否则返回 false
- */
 bool Task_can_Init(void)
 {
     /* 初始化两条总线及底盘、云台、摩擦轮与拨弹电机，允许单路注册失败后隔离运行 */

@@ -43,12 +43,6 @@ static bool MotorGimbal_ReadFeedback(osMessageQueueId_t queue, MOTOR_RM_Feedback
 static bool MotorGimbal_PublishOutput(const Gimbal_Output_t *output);
 
 /* Exported functions ------------------------------------------------------- */
-/**
- * @brief 初始化云台模块并周期执行反馈读取、控制计算和电流发布
- *
- * @param argument 任务参数，本任务不使用
- * @return 无返回值
- */
 void Task_motor_gimbal(void *argument)
 {
     (void)argument;

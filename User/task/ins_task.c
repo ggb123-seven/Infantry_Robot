@@ -20,11 +20,6 @@ INS_t INS;
 static bool INS_Task_Publish(uint64_t sample_time_us, bool valid);
 
 /* Exported functions ------------------------------------------------------- */
-/**
- * @brief 初始化 INS 任务使用的 BMI088、姿态滤波器和温控模块
- *
- * @return bool INS 模块进入运行状态时返回 true，否则返回 false
- */
 bool INS_Task_Init(void)
 {
     /* 先撤销上一轮反馈，再进行可能阻塞的传感器校准 */
@@ -35,12 +30,6 @@ bool INS_Task_Init(void)
     return INS_Init(&INS) == INS_STATUS_OK;
 }
 
-/**
- * @brief 以 1000 Hz 采集 BMI088 并更新 INS 姿态解算
- *
- * @param argument 任务参数，本任务不使用
- * @return 无返回值
- */
 void INS_Task(void *argument)
 {
     (void)argument;

@@ -40,12 +40,6 @@ static uint32_t DR16_TaskGetWaitTicks(void);
 static void DR16_TaskNotify(uint32_t flag);
 
 /* Exported functions ------------------------------------------------------- */
-/**
- * @brief 运行 DR16 UART 通信调度和状态发布任务
- *
- * @param argument 任务参数，本任务不使用
- * @return 无返回值
- */
 void Task_dr16(void *argument)
 {
     (void)argument;
@@ -318,23 +312,11 @@ static void DR16_TaskNotify(uint32_t flag)
 }
 
 #if defined(DR16_TASK_TEST)
-/**
- * @brief 初始化 DR16 任务内部状态供主机测试使用
- *
- * @return bool UART 回调注册和字节流启动成功时返回 true，否则返回 false
- */
 bool DR16_TaskTestInitialize(void)
 {
     return DR16_TaskInitialize();
 }
 
-/**
- * @brief 使用指定线程标志和时间执行一次任务处理供主机测试使用
- *
- * @param flags 待处理的任务线程标志
- * @param now_us 当前时间，单位微秒
- * @return 无返回值
- */
 void DR16_TaskTestHandleFlags(uint32_t flags, uint64_t now_us)
 {
     DR16_TaskHandleFlags(flags, now_us);

@@ -40,14 +40,6 @@ static bool Trigger_ConfigValid(const Trigger_Config_t *config, float frequency_
 }
 
 /* Exported functions ------------------------------------------------------- */
-/**
- * @brief 复制拨弹配置并初始化速度控制器
- *
- * @param trigger 拨弹实例，初始化后不得整体复制
- * @param config 默认配置
- * @param frequency_hz 控制频率，单位：Hz
- * @return int8_t 成功返回 0，失败返回 -1 并保留零输出
- */
 int8_t Trigger_Init(Trigger_t *trigger, const Trigger_Config_t *config, float frequency_hz)
 {
     /* 清空旧实例，所有失败路径均从未初始化、无反馈和零电流开始 */
@@ -73,14 +65,6 @@ int8_t Trigger_Init(Trigger_t *trigger, const Trigger_Config_t *config, float fr
     return 0;
 }
 
-/**
- * @brief 接纳拨弹新反馈并检查缓存时效
- *
- * @param trigger 拨弹实例
- * @param feedback 本周期新反馈，空指针时仅检查缓存是否超时
- * @param now_us 读取反馈后的完整单调时刻，单位：us
- * @return 无返回值
- */
 void Trigger_UpdateFeedback(Trigger_t *trigger, const MOTOR_RM_Feedback_t *feedback, uint64_t now_us)
 {
     /* 只在取得新帧时恢复完整源时间，禁止对历史缓存持续做低位时间模减 */
@@ -105,14 +89,6 @@ void Trigger_UpdateFeedback(Trigger_t *trigger, const MOTOR_RM_Feedback_t *feedb
     }
 }
 
-/**
- * @brief 推进拨弹状态机并执行速度闭环
- *
- * @param trigger 拨弹实例
- * @param command 连续速度命令，空指针按失能处理
- * @param period_s 实测控制周期，单位：s
- * @return 无返回值
- */
 void Trigger_Control(Trigger_t *trigger, const Trigger_Command_t *command, float period_s)
 {
     /* EmberProbe 可在计算期间修改 config，本周期只校验并使用入口快照 */
@@ -177,13 +153,6 @@ void Trigger_Control(Trigger_t *trigger, const Trigger_Command_t *command, float
     trigger->current_a = AbsClip(current_a, snapshot.max_current_a);
 }
 
-/**
- * @brief 按拨弹运行状态导出本周期电流或零
- *
- * @param trigger 已初始化或已运行的拨弹实例
- * @param output 拨弹电流输出，单位：A
- * @return 无返回值
- */
 void Trigger_DumpOutput(const Trigger_t *trigger, Trigger_Output_t *output)
 {
     output->current_a = trigger->state == TRIGGER_RUNNING ? trigger->current_a : 0.0f;

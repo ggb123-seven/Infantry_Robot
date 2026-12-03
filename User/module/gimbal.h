@@ -182,7 +182,7 @@ typedef struct
  * @param gimbal 云台实例
  * @param config 云台配置，内容被复制到实例
  * @param frequency_hz 控制频率，单位：Hz，范围 10 至 2000
- * @return int8_t 成功返回 0，参数非法或 PID 初始化失败返回 -1
+ * @return int8_t 成功返回 0，参数非法或 PID 初始化失败返回 -1，失败时两轴保持零输出
  */
 int8_t Gimbal_Init(Gimbal_t *gimbal, const Gimbal_Config_t *config, float frequency_hz);
 
@@ -228,10 +228,10 @@ static inline bool Gimbal_HasLatchedFault(const Gimbal_t *gimbal)
 }
 
 /**
- * @brief 导出两轴电机方向的输出电流
+ * @brief 导出两轴电机方向的输出电流，未处于运行状态的轴输出零
  *
  * @param gimbal 云台实例
- * @param output 云台输出
+ * @param output 云台输出，电流单位：A
  * @return 无返回值
  */
 void Gimbal_DumpOutput(const Gimbal_t *gimbal, Gimbal_Output_t *output);
