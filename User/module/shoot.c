@@ -118,7 +118,7 @@ void Shoot_Control(Shoot_t *shoot, const Shoot_Command_t *command, float period_
     shoot->config_valid = Shoot_ConfigValid(&snapshot, shoot->frequency_hz) &&
         isfinite(feedforward_gain) && feedforward_gain >= 0.0f;
     const bool enabled = command != NULL && command->enabled;
-    const bool valid = shoot->initialized && shoot->config_valid && isfinite(period_s) &&
+    const bool valid = shoot->initialized && shoot->config_valid &&
         period_s > 0.0f && period_s <= SHOOT_MAX_PERIOD_S &&
         (!enabled || (isfinite(command->target_speed_rpm[0]) && isfinite(command->target_speed_rpm[1])));
     const Shoot_State_t previous_state = shoot->state;

@@ -95,7 +95,7 @@ void Trigger_Control(Trigger_t *trigger, const Trigger_Command_t *command, float
     const Trigger_Config_t snapshot = *(const volatile Trigger_Config_t *)&trigger->config;
     trigger->config_valid = Trigger_ConfigValid(&snapshot, trigger->frequency_hz);
     const bool enabled = command != NULL && command->enabled;
-    const bool valid = trigger->initialized && trigger->config_valid && isfinite(period_s) &&
+    const bool valid = trigger->initialized && trigger->config_valid &&
         period_s > 0.0f && period_s <= TRIGGER_MAX_PERIOD_S &&
         (!enabled || isfinite(command->target_speed_rpm));
     const Trigger_State_t previous_state = trigger->state;

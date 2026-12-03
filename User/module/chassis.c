@@ -180,7 +180,7 @@ void Chassis_Control(Chassis_t *chassis, const Chassis_Command_t *command, float
     {
         0,
     };
-    if (chassis->config_valid && command != NULL && isfinite(period_s) &&
+    if (chassis->config_valid && command != NULL &&
         period_s > 0.0F && period_s <= CHASSIS_MAX_PERIOD_S &&
         isfinite(command->wheel_speed_scale_rpm) && command->wheel_speed_scale_rpm >= 0.0F)
     {

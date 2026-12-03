@@ -339,7 +339,7 @@ void Feeder_Control(Feeder_t *feeder, const Feeder_Command_t *command, float per
             fminf(internal->cycle_config.position_pid.out_limit, internal->cycle_config.max_current_a);
     }
     const bool config_changed = memcmp(&previous_config, &internal->cycle_config, sizeof(previous_config)) != 0;
-    const bool period_valid = isfinite(period_s) && period_s > 0.0f && period_s <= FEEDER_MAX_PERIOD_S;
+    const bool period_valid = period_s > 0.0f && period_s <= FEEDER_MAX_PERIOD_S;
     const bool fire_mode_changed = fire_mode != feeder_active_fire_mode;
     /* 完成状态属于当前射击组，不随反馈离线和恢复变化，模式或环路切换建立新组 */
     const bool group_complete = internal->single_state == FEEDER_SINGLE_WAIT_RELEASE &&
