@@ -344,17 +344,13 @@ static bool INS_UpdateMotionAcceleration(INS_t *ins, float dt_s)
 static INS_Status_t INS_UpdateTemperatureControl(INS_t *ins, float temperature_c, float dt_s)
 {
     ins->temperature_elapsed_s += dt_s;
-    if (!isfinite(ins->temperature_elapsed_s))
-    {
-        return INS_STATUS_NUMERIC;
-    }
 
     if (ins->temperature_control_divider == 0U)
     {
         /* 以实际累计周期计算温控输出并限制为加热方向 */
         const float output = PID_Calc(&ins->temperature_controller, INS_TEMPERATURE_SETPOINT_C, temperature_c,
                                       0.0F, ins->temperature_elapsed_s);
-        const float limited_output = fmaxf(0.0F, fminf(INS_TEMPERATURE_PID_OUTPUT_LIMIT, output));
+        const float limited_output = fmaxf(0.0F, output);
         const uint16_t duty_permille = (uint16_t)(limited_output + 0.5F);
         ins->heat_status = BSP_IMU_HeatSetDuty(duty_permille);
         if (ins->heat_status != BSP_OK)
@@ -461,10 +457,6 @@ INS_Status_t INS_Update(INS_t *ins, float dt_s)
     if (ins->bmi088_status != BMI088_OK || !sample.valid)
     {
         return INS_EnterFault(ins, INS_STATUS_BMI088);
-    }
-    if (!isfinite(sample.temperature_c))
-    {
-        return INS_EnterFault(ins, INS_STATUS_NUMERIC);
     }
 
     /* 应用安装修正并用实测周期更新 XRobot 六轴 Madgwick 姿态 */

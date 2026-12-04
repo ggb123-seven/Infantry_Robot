@@ -25,11 +25,6 @@ void FaultDetect_UpdateMotorChassis(const CANDevices_Snapshot_t *can_snapshot,
                                     const Chassis_t *chassis,
                                     FaultDetect_Snapshot_t *fault_snapshot)
 {
-    if (fault_snapshot == NULL)
-    {
-        return;
-    }
-
     /* 每周期从空快照重新汇总，避免历史故障在故障源恢复后残留 */
     *fault_snapshot = (FaultDetect_Snapshot_t)
     {
@@ -57,11 +52,6 @@ void FaultDetect_UpdateMotorChassis(const CANDevices_Snapshot_t *can_snapshot,
 void FaultDetect_UpdateDR16(const DR16_State_t *dr16_state, bool stream_running,
                             FaultDetect_DR16Snapshot_t *fault_snapshot)
 {
-    if (fault_snapshot == NULL)
-    {
-        return;
-    }
-
     /* 每周期从空快照重新判断，使链路和设备恢复后能够立即清除当前故障 */
     *fault_snapshot = (FaultDetect_DR16Snapshot_t)
     {
@@ -131,11 +121,6 @@ static uint32_t FaultDetect_EvaluateCanSystem(const CANDevices_Snapshot_t *can_s
  */
 static uint32_t FaultDetect_EvaluateChassisSystem(const Chassis_t *chassis)
 {
-    if (chassis == NULL)
-    {
-        return FAULT_DETECT_SYSTEM_CHASSIS_INIT | FAULT_DETECT_SYSTEM_CONFIG;
-    }
-
     uint32_t fault_flags = FAULT_DETECT_SYSTEM_NONE;
     if (!chassis->initialized)
     {
@@ -203,11 +188,6 @@ static uint32_t FaultDetect_EvaluateCanMotor(const CANDevices_Snapshot_t *can_sn
  */
 static uint32_t FaultDetect_EvaluateChassisMotor(const Chassis_t *chassis, uint32_t motor_index)
 {
-    if (chassis == NULL)
-    {
-        return FAULT_DETECT_MOTOR_CONTROL_INIT | FAULT_DETECT_MOTOR_CONFIG;
-    }
-
     uint32_t fault_flags = FAULT_DETECT_MOTOR_NONE;
     if (!chassis->initialized)
     {

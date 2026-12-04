@@ -24,13 +24,12 @@
 #define CMD_GIMBAL_DECEL_DEG_S2 (60000.0f) /* 减速度上限，单位：度/s² */
 #define CMD_GIMBAL_SMOOTH_TIME_S (0.004f)  /* 一阶平滑时间常数，单位：s */
 #define CMD_GIMBAL_SETTLE_DEG_S (0.1f)     /* 直接收敛误差阈值，单位：度/s */
+#define CMD_GIMBAL_MAX_PERIOD_S (0.1f)     /* 云台控制周期合法上限，单位：s */
 
 #if MOTOR_GIMBAL_ENABLE_SINE_TEST
 /* yaw 正弦测试振幅 30 度、相位角速度 6 rad/s，相位按 2π 回绕后生成速度前馈 */
-#define CMD_GIMBAL_SINE_AMPLITUDE_DEG (30.0f)         /* 振幅，单位：度 */
-#define CMD_GIMBAL_SINE_OMEGA_RAD_S (6.0f)            /* 相位角速度，单位：rad/s */
-#define CMD_GIMBAL_SINE_TWO_PI (6.28318530718f)       /* 2π，相位回绕周期，单位：rad */
-#define CMD_GIMBAL_SINE_DEG_TO_RAD (0.0174532925199f) /* 度转弧度系数 */
+#define CMD_GIMBAL_SINE_AMPLITUDE_DEG (30.0f) /* 振幅，单位：度 */
+#define CMD_GIMBAL_SINE_OMEGA_RAD_S (6.0f)    /* 相位角速度，单位：rad/s */
 
 /* 正弦轨迹在待机时捕获中心，运行时逐周期推进相位 */
 typedef enum
@@ -43,10 +42,22 @@ static Cmd_GimbalSineState_t gimbal_sine_state; /* 轨迹阶段 */
 static float gimbal_sine_phase_rad;             /* 轨迹相位，单位：rad */
 static float gimbal_sine_center_deg;            /* 轨迹中心角，单位：度 */
 #endif
-#define CMD_GIMBAL_MAX_PERIOD_S (0.1f)    /* 云台控制周期合法上限，单位：s */
-#define CMD_DEG_TO_RAD (0.0174532925199f) /* 度转弧度系数 */
 
 /* Private function --------------------------------------------------------- */
+/**
+ * @brief 判断遥控快照是否在线且帧龄未超时
+ *
+ * @param rc 最近遥控快照
+ * @param rc_valid 已取得有效缓存时为 true
+ * @param now_us 读取快照后的当前时间，单位：us
+ * @return bool 快照在线、时间未回退且未超时时返回 true
+ */
+static bool Cmd_RcIsFresh(const DR16_State_t *rc, bool rc_valid, uint64_t now_us)
+{
+    return rc_valid && rc->header.online && now_us >= rc->header.last_online_time &&
+           now_us - rc->header.last_online_time <= DR16_RECEIVER_OFFLINE_TIMEOUT_US;
+}
+
 /**
  * @brief 将原始通道计数限幅归一化并去除中心死区
  *
@@ -74,12 +85,12 @@ static float Cmd_NormalizeChannel(int16_t channel, float channel_limit, float de
  * @param accel 加速上限，单位为速度单位每秒
  * @param decel 减速上限，单位为速度单位每秒
  * @param period_s 控制周期，单位：s
- * @param smooth_time_s 一阶平滑时间常数，单位：s
+ * @param blend 一阶平滑比例，由调用方按实际周期算出
  * @param settle 直接收敛的误差阈值，与速度单位一致
  * @return float 平滑后的本周期速度
  */
 static float Cmd_SmoothRate(float current, float requested, float accel, float decel,
-                            float period_s, float smooth_time_s, float settle)
+                            float period_s, float blend, float settle)
 {
     /* 换向先以零速为本周期边界，避免跨过零速后仍沿用减速上限 */
     const float target = current * requested < 0.0f ? 0.0f : requested;
@@ -93,8 +104,7 @@ static float Cmd_SmoothRate(float current, float requested, float accel, float d
         return target;
     }
 
-    /* 实际周期决定平滑比例，较大变化继续由单周期斜坡约束 */
-    const float blend = 1.0f - expf(-period_s / smooth_time_s);
+    /* 较大变化继续由单周期斜坡约束 */
     return RampTo(current, target, fminf(max_step, difference * blend));
 }
 
@@ -107,8 +117,7 @@ bool Cmd_ParseChassis(const DR16_State_t *rc, bool rc_valid, uint64_t now_us, Ch
         .mode = CHASSIS_MODE_RELAX,
         .wheel_speed_scale_rpm = CMD_CHASSIS_SCALE_RPM,
     };
-    if (!rc_valid || !rc->header.online || now_us < rc->header.last_online_time ||
-        now_us - rc->header.last_online_time > DR16_RECEIVER_OFFLINE_TIMEOUT_US)
+    if (!Cmd_RcIsFresh(rc, rc_valid, now_us))
     {
         return false;
     }
@@ -150,8 +159,7 @@ bool Cmd_ParseFeeder(Cmd_Feeder_t *ctx, const DR16_State_t *rc, bool rc_valid, u
     {
         .mode = FEEDER_CMD_OFFLINE,
     };
-    if (!rc_valid || !rc->header.online || now_us < rc->header.last_online_time ||
-        now_us - rc->header.last_online_time > DR16_RECEIVER_OFFLINE_TIMEOUT_US)
+    if (!Cmd_RcIsFresh(rc, rc_valid, now_us))
     {
         ctx->state = CMD_FEEDER_DISABLED;
         return false;
@@ -245,9 +253,10 @@ void Cmd_UpdateGimbalSineTest(const Gimbal_t *gimbal, Gimbal_Command_t *command,
         return;
     }
 
+    /* 周期合法性已由 Cmd_ParseGimbal 在入口校验，角度模式命令只会来自合法周期 */
     const bool active = enabled && command->mode == GIMBAL_MODE_ANGLE &&
                         gimbal->yaw.state == GIMBAL_AXIS_RUNNING && gimbal->imu_state == GIMBAL_IMU_READY &&
-                        isfinite(gimbal->yaw.angle_deg) && isfinite(period_s) && period_s > 0.0f;
+                        isfinite(gimbal->yaw.angle_deg);
 
     /* 依据轨迹运行状态捕获中心、推进相位或退出测试 */
     switch (gimbal_sine_state)
@@ -270,8 +279,7 @@ void Cmd_UpdateGimbalSineTest(const Gimbal_t *gimbal, Gimbal_Command_t *command,
                 gimbal_sine_state = CMD_GIMBAL_SINE_IDLE;
                 return;
             }
-            gimbal_sine_phase_rad = fmodf(gimbal_sine_phase_rad + CMD_GIMBAL_SINE_OMEGA_RAD_S * period_s,
-                                          CMD_GIMBAL_SINE_TWO_PI);
+            gimbal_sine_phase_rad = fmodf(gimbal_sine_phase_rad + CMD_GIMBAL_SINE_OMEGA_RAD_S * period_s, M_2PI);
             break;
 
         default:
@@ -285,7 +293,7 @@ void Cmd_UpdateGimbalSineTest(const Gimbal_t *gimbal, Gimbal_Command_t *command,
     command->yaw.source = GIMBAL_TARGET_ABSOLUTE;
     command->yaw.angle_deg = gimbal_sine_center_deg + CMD_GIMBAL_SINE_AMPLITUDE_DEG * sinf(gimbal_sine_phase_rad);
     command->yaw.rate_rad_s = feedforward_enabled ?
-        CMD_GIMBAL_SINE_AMPLITUDE_DEG * CMD_GIMBAL_SINE_DEG_TO_RAD * CMD_GIMBAL_SINE_OMEGA_RAD_S *
+        CMD_GIMBAL_SINE_AMPLITUDE_DEG * M_DEG2RAD_MULT * CMD_GIMBAL_SINE_OMEGA_RAD_S *
         cosf(gimbal_sine_phase_rad) : 0.0f;
 }
 #endif
@@ -298,9 +306,7 @@ bool Cmd_ParseGimbal(Cmd_Gimbal_t *ctx, const DR16_State_t *rc, bool rc_valid, u
     {
         .mode = GIMBAL_MODE_RELAX,
     };
-    if (!rc_valid || !rc->header.online ||
-        now_us < rc->header.last_online_time ||
-        now_us - rc->header.last_online_time > DR16_RECEIVER_OFFLINE_TIMEOUT_US ||
+    if (!Cmd_RcIsFresh(rc, rc_valid, now_us) ||
         !isfinite(period_s) || period_s <= 0.0f || period_s > CMD_GIMBAL_MAX_PERIOD_S)
     {
         Cmd_ResetGimbal(ctx);
@@ -342,13 +348,16 @@ bool Cmd_ParseGimbal(Cmd_Gimbal_t *ctx, const DR16_State_t *rc, bool rc_valid, u
     const float pitch_rate = CMD_GIMBAL_DIRECTION *
         Cmd_NormalizeChannel(rc->data.ch_r_y, CMD_CHANNEL_LIMIT, CMD_DEADZONE) *
         CMD_GIMBAL_RATE_RAD_S * M_RAD2DEG_MULT;
+
+    /* 实际周期决定平滑比例，两轴共用同一比例 */
+    const float blend = 1.0f - expf(-period_s / CMD_GIMBAL_SMOOTH_TIME_S);
     ctx->yaw_rate_deg_s = Cmd_SmoothRate(ctx->yaw_rate_deg_s, yaw_rate,
         CMD_GIMBAL_ACCEL_DEG_S2, CMD_GIMBAL_DECEL_DEG_S2,
-        period_s, CMD_GIMBAL_SMOOTH_TIME_S, CMD_GIMBAL_SETTLE_DEG_S);
+        period_s, blend, CMD_GIMBAL_SETTLE_DEG_S);
     ctx->pitch_rate_deg_s = Cmd_SmoothRate(ctx->pitch_rate_deg_s, pitch_rate,
         CMD_GIMBAL_ACCEL_DEG_S2, CMD_GIMBAL_DECEL_DEG_S2,
-        period_s, CMD_GIMBAL_SMOOTH_TIME_S, CMD_GIMBAL_SETTLE_DEG_S);
-    out->yaw.rate_rad_s = ctx->yaw_rate_deg_s * CMD_DEG_TO_RAD;
-    out->pitch.rate_rad_s = ctx->pitch_rate_deg_s * CMD_DEG_TO_RAD;
+        period_s, blend, CMD_GIMBAL_SETTLE_DEG_S);
+    out->yaw.rate_rad_s = ctx->yaw_rate_deg_s * M_DEG2RAD_MULT;
+    out->pitch.rate_rad_s = ctx->pitch_rate_deg_s * M_DEG2RAD_MULT;
     return true;
 }

@@ -466,12 +466,6 @@ void Feeder_Control(Feeder_t *feeder, const Feeder_Command_t *command, float per
     /* 角度外环用实测角速度提供微分，避免角度在 0 与 2π 之间环绕时产生虚假的微分脉冲 */
     const float measured_speed_rad_s = feeder->measured_speed_rpm * (FEEDER_TWO_PI / 60.0f);
     const float derivative = config->position_pid.k * measured_speed_rad_s;
-    /* 目标推进与微分换算属于本层计算链，在进入外环前统一拒绝溢出 */
-    if (!isfinite(target_angle_rad) || !isfinite(derivative))
-    {
-        feeder->state = FEEDER_FAULT;
-        return;
-    }
 
     /* 两种角度路径共用环绕误差计算，输出单位与本周期有效控制结构一致 */
     const float position_output = PID_Calc(&internal->position_pid, target_angle_rad,

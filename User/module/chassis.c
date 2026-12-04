@@ -332,7 +332,7 @@ static bool Chassis_IsConfigValid(const Chassis_Config_t *config, float frequenc
     const KPID_Params_t *pid = &config->wheel_speed_pid;
     const KPID_Params_t *follow = &config->follow_pid;
     const float nyquist_hz = frequency_hz * 0.5F;
-    return isfinite(frequency_hz) && frequency_hz > 0.0F && isfinite(1.0F / frequency_hz) &&
+    return isfinite(frequency_hz) && frequency_hz > 0.0F &&
            isfinite(config->max_wheel_speed_rpm) && config->max_wheel_speed_rpm > 0.0F &&
            isfinite(config->wheel_accel_rpm_s) && config->wheel_accel_rpm_s > 0.0F &&
            isfinite(config->reverse_release_speed_rpm) && config->reverse_release_speed_rpm >= 0.0F &&
