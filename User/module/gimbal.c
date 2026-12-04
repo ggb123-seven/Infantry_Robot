@@ -30,9 +30,8 @@
 #define GIMBAL_RATE_NOTCH_HZ (13.5f)         /* 结构共振带阻中心频率，单位：Hz */
 #define GIMBAL_RATE_NOTCH_BW_HZ (8.0f)       /* 结构共振带阻带宽，单位：Hz */
 /* yaw 单独取值：激励辨识显示带阻与 20 Hz 低通在 6 Hz 附近滞后约 46 度，速度环增益裕度只剩约 1 dB */
-/* 小陀螺扰动随电机相对转速移动，不是固定频率共振，yaw 关闭带阻并把低通提高到 40 Hz 换回相位 */
+/* 小陀螺扰动随电机相对转速移动，不是固定频率共振，yaw 不设带阻并把低通提高到 40 Hz 换回相位 */
 #define GIMBAL_YAW_RATE_LPF_HZ (40.0f)       /* yaw 大地系角速度低通截止频率，单位：Hz */
-#define GIMBAL_YAW_RATE_NOTCH_HZ (0.0f)      /* yaw 带阻中心频率，单位：Hz，0 表示直通 */
 
 /* 摩擦前馈只在准静态生效：目标角速度大时线性淡出，避免大机动里被同向推力推过头 */
 #define GIMBAL_FRICTION_FADE_FULL_RAD_S (0.20f) /* 目标角速度低于该值时前馈全量，单位：rad/s */
@@ -54,10 +53,9 @@
 #define GIMBAL_CHASSIS_OFFLINE_TIME_S (1.0f)   /* 底盘全离线启用检测时间，单位：s */
 
 /* Private typedef ---------------------------------------------------------- */
-/* 云台机械角展开器的私有历史 */
+/* yaw 机械角展开器的私有历史，是否已建立参考由反馈时刻是否有效表示 */
 typedef struct
 {
-    bool has_reference;       /* 已建立连续角参考时为 true */
     float last_wrapped_angle; /* 上一帧单圈角度，单位：度 */
     float continuous_angle;   /* 展开后的连续机械角，单位：度 */
 } Gimbal_AngleUnwrap_t;
@@ -98,7 +96,6 @@ typedef struct
     Gimbal_ImuFeedback_t imu;         /* 最近一帧有效或等待校验的惯性反馈缓存 */
     LowPassFilter2p_t yaw_rate_lpf;   /* yaw 大地系角速度低通 */
     LowPassFilter2p_t pitch_rate_lpf; /* pitch 大地系角速度低通 */
-    NotchFilter_t yaw_rate_notch;     /* yaw 结构共振带阻 */
     NotchFilter_t pitch_rate_notch;   /* pitch 结构共振带阻 */
     Gimbal_AxisInternal_t yaw;        /* yaw 轴私有控制器与反馈历史 */
     Gimbal_AxisInternal_t pitch;      /* pitch 轴私有控制器与反馈历史 */
@@ -129,19 +126,6 @@ static float Gimbal_WrapAngle(float angle, float period)
 }
 
 /**
- * @brief 丢弃上一帧参考，下一次更新重新以单圈角度建立连续坐标
- *
- * @param unwrap 单圈角度展开状态
- * @return 无返回值
- */
-static void Gimbal_ResetAngleUnwrap(Gimbal_AngleUnwrap_t *unwrap)
-{
-    unwrap->has_reference = false;
-    unwrap->last_wrapped_angle = 0.0f;
-    unwrap->continuous_angle = 0.0f;
-}
-
-/**
  * @brief 清空单轴机械反馈并断开连续角参考，待机、失联和故障路径共用
  *
  * @param axis 单轴公开状态
@@ -153,8 +137,8 @@ static void Gimbal_ClearFeedback(Gimbal_Axis_t *axis, Gimbal_AxisInternal_t *int
     axis->encoder_deg = NAN;
     axis->mechanical_angle_deg = NAN;
     axis->motor_speed_rad_s = NAN;
+    /* 反馈时刻置为无效即断开连续角参考，下一帧重新建立 */
     internal->feedback_time_us = UINT64_MAX;
-    Gimbal_ResetAngleUnwrap(&internal->unwrap);
 }
 
 /**
@@ -172,9 +156,9 @@ static void Gimbal_StopAxis(Gimbal_Axis_t *axis, Gimbal_AxisInternal_t *internal
     axis->target_angle_deg = NAN;
     axis->target_speed_rad_s = 0.0f;
     axis->output_current_a = 0.0f;
-    const bool output_allowed = next_state == GIMBAL_AXIS_RELAX || next_state == GIMBAL_AXIS_OFFLINE ||
-                                next_state == GIMBAL_AXIS_TRIPPED;
-    axis->state = output_allowed ? next_state : GIMBAL_AXIS_FAULT;
+    const bool zero_output_state = next_state == GIMBAL_AXIS_RELAX || next_state == GIMBAL_AXIS_OFFLINE ||
+                                   next_state == GIMBAL_AXIS_TRIPPED;
+    axis->state = zero_output_state ? next_state : GIMBAL_AXIS_FAULT;
 }
 
 /**
@@ -475,18 +459,26 @@ static void Gimbal_ApplyAxisConfig(Gimbal_Axis_t *axis, Gimbal_AxisInternal_t *i
 }
 
 /**
- * @brief 进入闭环前清空两环历史，速度环按当前反馈预置微分项，避免入口处的微分冲击
+ * @brief 进入闭环前清空两环历史并预置速度环微分项，角度模式同时捕获当前姿态
  *
  * @param axis 单轴公开状态
  * @param internal 单轴私有状态
+ * @param mode 本周期云台模式
  * @return 无返回值
  */
-static void Gimbal_EnterRunning(Gimbal_Axis_t *axis, Gimbal_AxisInternal_t *internal)
+static void Gimbal_EnterRunning(Gimbal_Axis_t *axis, Gimbal_AxisInternal_t *internal, Gimbal_Mode_t mode)
 {
+    /* 速度环按当前反馈预置微分项，避免入口处的微分冲击 */
     PID_Reset(&internal->angle_pid);
     PID_Reset(&internal->speed_pid);
     internal->speed_pid.last.k_fb = LowPassFilter2p_Reset(&internal->speed_pid.dfilter,
                                                           internal->applied_speed_pid.k * axis->speed_rad_s);
+    /* 待机起控、失联恢复或模式切换时以当前姿态为目标并清零前馈，避免追赶停止前的旧目标 */
+    if (mode == GIMBAL_MODE_ANGLE)
+    {
+        internal->setpoint.target_angle_deg = axis->angle_deg;
+        internal->setpoint.target_speed_rad_s = 0.0f;
+    }
     axis->state = GIMBAL_AXIS_RUNNING;
 }
 
@@ -537,33 +529,34 @@ static bool Gimbal_ResolveSetpoint(Gimbal_Axis_t *axis, Gimbal_AxisInternal_t *i
  * @param axis 单轴公开状态
  * @param internal 单轴私有状态
  * @param config 本周期配置快照中的单轴配置
+ * @param snapshot 本周期配置快照，提供前馈参数
  * @param mode 本周期云台模式
- * @param command 轴内设定值
  * @param period_s 实测控制周期，单位：s
  * @param feedforward 本轴允许叠加的前馈种类
- * @return bool 计算链及积分有限时返回 true，异常时由调用方转入故障状态
+ * @return bool 输出电流有限时返回 true，异常时由调用方转入故障状态
  */
 static bool Gimbal_RunAxis(Gimbal_Axis_t *axis, Gimbal_AxisInternal_t *internal, const Gimbal_AxisConfig_t *config,
-                           Gimbal_Mode_t mode, const Gimbal_AxisSetpoint_t *command, float period_s,
+                           const Gimbal_Config_t *snapshot, Gimbal_Mode_t mode, float period_s,
                            Gimbal_Feedforward_t feedforward)
 {
     /* 调用方已保证反馈就绪、命令合法及周期有效，本层只执行控制计算 */
+    const Gimbal_AxisSetpoint_t *const setpoint = &internal->setpoint;
     const float max_speed_rad_s = config->max_speed_rad_s;
-    const float command_speed_rad_s = AbsClip(command->target_speed_rad_s, max_speed_rad_s);
+    const float command_speed_rad_s = AbsClip(setpoint->target_speed_rad_s, max_speed_rad_s);
     float target_speed_rad_s = command_speed_rad_s;
     const float previous_angle_integral = internal->angle_pid.i;
     bool mechanically_limited = false;
     if (mode == GIMBAL_MODE_ANGLE)
     {
         /* SPEED 模式直接采用命令角速度，ANGLE 模式将其作为前馈与角度环修正量合成 */
-        float target_angle_deg = command->target_angle_deg;
+        float target_angle_deg = setpoint->target_angle_deg;
         if (config->mechanical_limit_enabled)
         {
             /* 用目标姿态增量预测机械角，底座倾斜时不能直接夹住世界姿态目标 */
             const float min_target_deg = axis->angle_deg + config->min_angle_deg - axis->mechanical_angle_deg;
             const float max_target_deg = axis->angle_deg + config->max_angle_deg - axis->mechanical_angle_deg;
             Clip(&target_angle_deg, min_target_deg, max_target_deg);
-            mechanically_limited = target_angle_deg != command->target_angle_deg;
+            mechanically_limited = target_angle_deg != setpoint->target_angle_deg;
         }
         axis->target_angle_deg = target_angle_deg;
         /* 角度环输入为弧度，微分反馈为大地系欧拉角速度，当前外环微分增益为零 */
@@ -592,26 +585,21 @@ static bool Gimbal_RunAxis(Gimbal_Axis_t *axis, Gimbal_AxisInternal_t *internal,
         Clip(&target_speed_rad_s, min_speed, max_speed);
         mechanically_limited = mechanically_limited || requested_speed != target_speed_rad_s;
     }
-    /* 速度环输出电流，非有限结果视为计算异常 */
+    /* 速度环输出电流，PID 内部已拒绝非有限结果并完成输出限幅 */
     float current_a = PID_Calc(&internal->speed_pid, target_speed_rad_s, axis->speed_rad_s, 0.0f, period_s);
     /* 各轴只叠加本轴允许的前馈，参数只取本周期已采纳的整体配置快照 */
-    const Gimbal_Config_t *const control_config = &gimbal_internal.control_config;
     /* 摩擦方向只取限幅与机械约束后的闭环目标速度，编码器差分速度量化粗且静止时跳变 */
     /* 参与方向判断会在零速附近让补偿电流逐周期翻转并反过来激励电机 */
     /* 大机动时目标速度远大于实测速度，前馈推力会与速度环反向制动叠加，因此按目标速度大小淡出 */
-    if (feedforward == GIMBAL_FEEDFORWARD_YAW_FRICTION && control_config->yaw_friction_max_speed_rad_s != 0.0f)
+    if (feedforward == GIMBAL_FEEDFORWARD_YAW_FRICTION && snapshot->yaw_friction_max_speed_rad_s != 0.0f)
     {
         const float fade = Gimbal_FrictionFade(target_speed_rad_s);
-        current_a += fade * Gimbal_CalcYawFriction(control_config, target_speed_rad_s);
+        current_a += fade * Gimbal_CalcYawFriction(snapshot, target_speed_rad_s);
     }
     /* 重力前馈与运动方向无关，静止时同样出力，用于承担恒定偏置并给速度环留出动态余量 */
-    if (feedforward == GIMBAL_FEEDFORWARD_PITCH_GRAVITY && control_config->pitch_gravity_enabled)
+    if (feedforward == GIMBAL_FEEDFORWARD_PITCH_GRAVITY && snapshot->pitch_gravity_enabled)
     {
-        current_a += Gimbal_CalcPitchGravity(control_config, axis->angle_deg);
-    }
-    if (!isfinite(target_speed_rad_s))
-    {
-        return false;
+        current_a += Gimbal_CalcPitchGravity(snapshot, axis->angle_deg);
     }
     axis->target_speed_rad_s = target_speed_rad_s;
     axis->output_current_a = AbsClip(current_a, config->max_current_a);
@@ -622,8 +610,8 @@ static bool Gimbal_RunAxis(Gimbal_Axis_t *axis, Gimbal_AxisInternal_t *internal,
         internal->angle_pid.i = previous_angle_integral;
         PID_ResetIntegral(&internal->speed_pid);
     }
-    /* 在合成计算链出口检查候选电流，防止限幅掩盖非有限结果，输出仍由状态闸门放行 */
-    return isfinite(current_a) && isfinite(internal->speed_pid.i);
+    /* 前馈叠加后在计算链出口检查一次候选电流，防止限幅掩盖非有限结果，输出仍由状态闸门放行 */
+    return isfinite(current_a);
 }
 
 /**
@@ -632,17 +620,17 @@ static bool Gimbal_RunAxis(Gimbal_Axis_t *axis, Gimbal_AxisInternal_t *internal,
  * @param axis 单轴公开状态
  * @param internal 单轴私有状态
  * @param config 本周期配置快照中的单轴配置
+ * @param snapshot 本周期配置快照
  * @param mode 本周期云台模式
  * @param mode_changed 本周期模式与上一周期不同时为 true
- * @param command 轴内设定值
  * @param period_s 实测控制周期，单位：s
  * @param imu_ready 惯性反馈就绪时为 true
  * @param feedforward 本轴允许叠加的前馈种类，随轴身份固定
  * @return 无返回值
  */
 static void Gimbal_ControlAxis(Gimbal_Axis_t *axis, Gimbal_AxisInternal_t *internal, const Gimbal_AxisConfig_t *config,
-                               Gimbal_Mode_t mode, bool mode_changed, const Gimbal_AxisSetpoint_t *command,
-                               float period_s, bool imu_ready, Gimbal_Feedforward_t feedforward)
+                               const Gimbal_Config_t *snapshot, Gimbal_Mode_t mode, bool mode_changed, float period_s,
+                               bool imu_ready, Gimbal_Feedforward_t feedforward)
 {
     /* 参数已由 Control 入口同步，此处仅依据运行请求和明确反馈状态推进状态机 */
     const bool run_requested = config->enabled && (mode == GIMBAL_MODE_SPEED || mode == GIMBAL_MODE_ANGLE);
@@ -664,8 +652,8 @@ static void Gimbal_ControlAxis(Gimbal_Axis_t *axis, Gimbal_AxisInternal_t *inter
                     GIMBAL_AXIS_OFFLINE : GIMBAL_AXIS_RELAX);
                 break;
             }
-            Gimbal_EnterRunning(axis, internal);
-            if (!Gimbal_RunAxis(axis, internal, config, mode, command, period_s, feedforward))
+            Gimbal_EnterRunning(axis, internal, mode);
+            if (!Gimbal_RunAxis(axis, internal, config, snapshot, mode, period_s, feedforward))
             {
                 Gimbal_StopAxis(axis, internal, GIMBAL_AXIS_FAULT);
             }
@@ -676,11 +664,17 @@ static void Gimbal_ControlAxis(Gimbal_Axis_t *axis, Gimbal_AxisInternal_t *inter
                 Gimbal_StopAxis(axis, internal, GIMBAL_AXIS_RELAX);
                 break;
             }
+            /* 先确认反馈仍就绪，再按模式切换重新起控，避免用失效姿态捕获目标 */
+            if (!feedback_ready)
+            {
+                Gimbal_StopAxis(axis, internal, GIMBAL_AXIS_FAULT);
+                break;
+            }
             if (mode_changed)
             {
-                Gimbal_EnterRunning(axis, internal);
+                Gimbal_EnterRunning(axis, internal, mode);
             }
-            if (!feedback_ready || !Gimbal_RunAxis(axis, internal, config, mode, command, period_s, feedforward))
+            if (!Gimbal_RunAxis(axis, internal, config, snapshot, mode, period_s, feedforward))
             {
                 Gimbal_StopAxis(axis, internal, GIMBAL_AXIS_FAULT);
             }
@@ -696,50 +690,33 @@ static void Gimbal_ControlAxis(Gimbal_Axis_t *axis, Gimbal_AxisInternal_t *inter
 }
 
 /**
- * @brief 用相邻两帧最短路径展开单圈角度，无法唯一判断转动方向时丢弃参考
+ * @brief 用相邻两帧最短路径累计单圈角度，恰为半圈时无法唯一判断转动方向
  *
- * @param unwrap 单圈角度展开状态
+ * @param unwrap 已建立参考的单圈角度展开状态
  * @param wrapped_angle 本帧单圈角度，单位：度
- * @param period 单圈周期，单位：度
- * @param continuous_angle 输出的连续角度，单位：度
  * @return bool 能唯一判断转动方向时返回 true
  */
-static bool Gimbal_UpdateAngleUnwrap(Gimbal_AngleUnwrap_t *unwrap, float wrapped_angle, float period,
-                                     float *continuous_angle)
+static bool Gimbal_UpdateAngleUnwrap(Gimbal_AngleUnwrap_t *unwrap, float wrapped_angle)
 {
-    /* 首帧直接以单圈角度建立连续坐标 */
-    if (!unwrap->has_reference)
-    {
-        unwrap->has_reference = true;
-        unwrap->last_wrapped_angle = wrapped_angle;
-        unwrap->continuous_angle = wrapped_angle;
-        *continuous_angle = wrapped_angle;
-        return true;
-    }
-
     /* 将相邻帧差值折算到半圈以内，跨越编码器零点时取最短路径 */
-    const float half_period = period * 0.5f;
+    const float half_turn_deg = GIMBAL_FULL_TURN_DEG * 0.5f;
     float delta = wrapped_angle - unwrap->last_wrapped_angle;
-    if (delta > half_period)
+    if (delta > half_turn_deg)
     {
-        delta -= period;
+        delta -= GIMBAL_FULL_TURN_DEG;
     }
-    else if (delta < -half_period)
+    else if (delta < -half_turn_deg)
     {
-        delta += period;
+        delta += GIMBAL_FULL_TURN_DEG;
     }
 
-    /* 恰为半圈时无法判断转动方向，丢弃参考避免累计错误圈数 */
-    const float next_angle = unwrap->continuous_angle + delta;
-    if (fabsf(delta) >= half_period || !isfinite(next_angle))
+    /* 恰为半圈时无法判断转动方向，由调用方丢弃参考避免累计错误圈数 */
+    if (fabsf(delta) >= half_turn_deg)
     {
-        Gimbal_ResetAngleUnwrap(unwrap);
         return false;
     }
-
     unwrap->last_wrapped_angle = wrapped_angle;
-    unwrap->continuous_angle = next_angle;
-    *continuous_angle = next_angle;
+    unwrap->continuous_angle += delta;
     return true;
 }
 
@@ -781,12 +758,13 @@ static void Gimbal_UpdateAxisFeedback(Gimbal_Axis_t *axis, Gimbal_AxisInternal_t
                                       const Gimbal_AxisConfig_t *config, const MOTOR_RM_Feedback_t *motor,
                                       uint64_t now_us, uint64_t timeout_us, bool signed_angle)
 {
+    /* 反馈时刻有效即已建立机械角参考，两轴统一以此判断 */
+    const bool has_reference = internal->feedback_time_us != UINT64_MAX;
     if (motor == NULL)
     {
         /* 无新帧时按旧帧龄判定失联，时间回退单独按故障处理 */
-        const bool time_backward = internal->feedback_time_us != UINT64_MAX && now_us < internal->feedback_time_us;
-        if (internal->feedback_time_us == UINT64_MAX || time_backward ||
-            now_us - internal->feedback_time_us > timeout_us)
+        const bool time_backward = has_reference && now_us < internal->feedback_time_us;
+        if (!has_reference || time_backward || now_us - internal->feedback_time_us > timeout_us)
         {
             Gimbal_RejectAxisFeedback(axis, internal, time_backward ? GIMBAL_AXIS_FAULT : GIMBAL_AXIS_OFFLINE);
         }
@@ -800,15 +778,13 @@ static void Gimbal_UpdateAxisFeedback(Gimbal_Axis_t *axis, Gimbal_AxisInternal_t
     /* 编码器一旦出现丢帧，输出轴机械角可能整圈偏移，云台在重新对零前保持该轴故障 */
     const bool frame_valid = motor->angle_valid && motor->angle_lost_count == 0U && now_us >= age_us &&
                              age_us <= timeout_us && encoder_rad >= 0.0f && encoder_rad < M_2PI;
-    const bool continuous = internal->feedback_time_us != UINT64_MAX && frame_time_us > internal->feedback_time_us &&
-                            frame_time_us - internal->feedback_time_us <= timeout_us;
-    const bool has_reference = signed_angle ? isfinite(axis->mechanical_angle_deg) : internal->unwrap.has_reference;
+    /* 已有参考时帧时刻须严格递增，回退按故障处理，间隔超时按失联处理 */
     if (!frame_valid || (has_reference && frame_time_us <= internal->feedback_time_us))
     {
         Gimbal_RejectAxisFeedback(axis, internal, GIMBAL_AXIS_FAULT);
         return;
     }
-    if (has_reference && !continuous)
+    if (has_reference && frame_time_us - internal->feedback_time_us > timeout_us)
     {
         Gimbal_RejectAxisFeedback(axis, internal, GIMBAL_AXIS_OFFLINE);
         return;
@@ -832,19 +808,39 @@ static void Gimbal_UpdateAxisFeedback(Gimbal_Axis_t *axis, Gimbal_AxisInternal_t
         return;
     }
 
-    /* yaw 保留原有连续角展开，跨编码器零点时按相邻帧最短路径累计 */
+    /* yaw 首帧以单圈角度建立连续坐标，之后跨编码器零点时按相邻帧最短路径累计 */
     const float relative_deg = Gimbal_WrapAngle(encoder_deg - internal->applied_zero_encoder_deg, GIMBAL_FULL_TURN_DEG);
-    float angle_deg = NAN;
-    if (!Gimbal_UpdateAngleUnwrap(&internal->unwrap, relative_deg, GIMBAL_FULL_TURN_DEG, &angle_deg))
+    if (!has_reference)
+    {
+        internal->unwrap.last_wrapped_angle = relative_deg;
+        internal->unwrap.continuous_angle = relative_deg;
+    }
+    else if (!Gimbal_UpdateAngleUnwrap(&internal->unwrap, relative_deg))
     {
         Gimbal_RejectAxisFeedback(axis, internal, GIMBAL_AXIS_FAULT);
         return;
     }
-    axis->mechanical_angle_deg = angle_deg;
+    axis->mechanical_angle_deg = internal->unwrap.continuous_angle;
 }
 
 /**
- * @brief 作废惯性缓存并清空两轴姿态与角速度
+ * @brief 清空两轴姿态与角速度并复位角速度滤波器，恢复后不继承旧延迟单元
+ *
+ * @param gimbal 云台实例
+ * @param internal 模块私有状态
+ * @return 无返回值
+ */
+static void Gimbal_ClearImuOutput(Gimbal_t *gimbal, Gimbal_Internal_t *internal)
+{
+    LowPassFilter2p_Reset(&internal->yaw_rate_lpf, 0.0f);
+    LowPassFilter2p_Reset(&internal->pitch_rate_lpf, 0.0f);
+    NotchFilter_Reset(&internal->pitch_rate_notch, 0.0f);
+    gimbal->yaw.angle_deg = gimbal->pitch.angle_deg = NAN;
+    gimbal->yaw.speed_rad_s = gimbal->pitch.speed_rad_s = NAN;
+}
+
+/**
+ * @brief 作废惯性缓存并清空两轴姿态、角速度与滤波器状态
  *
  * @param gimbal 云台实例
  * @param internal 模块私有状态
@@ -853,8 +849,7 @@ static void Gimbal_UpdateAxisFeedback(Gimbal_Axis_t *axis, Gimbal_AxisInternal_t
 static void Gimbal_InvalidateImu(Gimbal_t *gimbal, Gimbal_Internal_t *internal)
 {
     internal->imu.valid = false;
-    gimbal->yaw.angle_deg = gimbal->pitch.angle_deg = NAN;
-    gimbal->yaw.speed_rad_s = gimbal->pitch.speed_rad_s = NAN;
+    Gimbal_ClearImuOutput(gimbal, internal);
 
     /* 启动期间允许继续等待，运行后的共用反馈异常必须锁存至人工待机 */
     if (gimbal->imu_state != GIMBAL_IMU_WAITING)
@@ -881,12 +876,11 @@ static void Gimbal_UpdateImu(Gimbal_t *gimbal, Gimbal_Internal_t *internal, cons
 
     for (uint32_t i = 0U; i < 3U; ++i)
     {
-        valid = valid && isfinite(frame->angle_deg[i]) && isfinite(frame->gyro_rad_s[i]) &&
-                fabsf(frame->gyro_rad_s[i]) <= GIMBAL_IMU_MAX_RAD_S;
+        valid = valid && isfinite(frame->angle_deg[i]) && fabsf(frame->gyro_rad_s[i]) <= GIMBAL_IMU_MAX_RAD_S;
     }
     valid = valid && fabsf(frame->angle_deg[0]) <= 180.0f && fabsf(frame->angle_deg[1]) < GIMBAL_IMU_MAX_PITCH_DEG;
 
-    /* 已有参考帧时检查相邻帧连续性和跳变，跨零点的 yaw 差值先折算到 ±180 度 */
+    /* 已有参考帧时检查相邻帧连续性和跳变，roll 跨 ±180 度时差值先折算到半圈以内 */
     if (imu != NULL && internal->imu.valid)
     {
         const uint64_t previous_us = internal->imu.sample_time_us;
@@ -920,15 +914,10 @@ static void Gimbal_UpdateImu(Gimbal_t *gimbal, Gimbal_Internal_t *internal, cons
 
     const bool ready = gimbal->imu_state == GIMBAL_IMU_READY;
 
-    /* 未就绪期间不外发姿态与角速度，滤波器同步回到零状态，恢复后不继承旧延迟单元 */
+    /* 故障锁存期间即使收到有效帧也不外发姿态与角速度 */
     if (!ready)
     {
-        LowPassFilter2p_Reset(&internal->yaw_rate_lpf, 0.0f);
-        LowPassFilter2p_Reset(&internal->pitch_rate_lpf, 0.0f);
-        NotchFilter_Reset(&internal->yaw_rate_notch, 0.0f);
-        NotchFilter_Reset(&internal->pitch_rate_notch, 0.0f);
-        gimbal->yaw.angle_deg = gimbal->pitch.angle_deg = NAN;
-        gimbal->yaw.speed_rad_s = gimbal->pitch.speed_rad_s = NAN;
+        Gimbal_ClearImuOutput(gimbal, internal);
         return;
     }
 
@@ -943,11 +932,58 @@ static void Gimbal_UpdateImu(Gimbal_t *gimbal, Gimbal_Internal_t *internal, cons
     const float gyro_z = internal->imu.gyro_rad_s[2];
     const float yaw_rate = (gyro_y * sin_roll + gyro_z * cos_roll) / cosf(internal->imu.angle_deg[1] * M_DEG2RAD_MULT);
     const float pitch_rate = gyro_y * cos_roll - gyro_z * sin_roll;
-    /* 结构共振落在控制环带宽之外，先带阻再低通，避免振动被速度环原样透传 */
-    gimbal->yaw.speed_rad_s = LowPassFilter2p_Apply(&internal->yaw_rate_lpf,
-                                                    NotchFilter_Apply(&internal->yaw_rate_notch, yaw_rate));
+    /* 结构共振落在控制环带宽之外，pitch 先带阻再低通，yaw 只经低通保留相位裕度 */
+    gimbal->yaw.speed_rad_s = LowPassFilter2p_Apply(&internal->yaw_rate_lpf, yaw_rate);
     gimbal->pitch.speed_rad_s = LowPassFilter2p_Apply(&internal->pitch_rate_lpf,
                                                       NotchFilter_Apply(&internal->pitch_rate_notch, pitch_rate));
+}
+
+/**
+ * @brief 两轴同时停止输出并锁存故障
+ *
+ * @param gimbal 云台实例
+ * @param internal 模块私有状态
+ * @return 无返回值
+ */
+static void Gimbal_FaultAllAxes(Gimbal_t *gimbal, Gimbal_Internal_t *internal)
+{
+    Gimbal_StopAxis(&gimbal->yaw, &internal->yaw, GIMBAL_AXIS_FAULT);
+    Gimbal_StopAxis(&gimbal->pitch, &internal->pitch, GIMBAL_AXIS_FAULT);
+}
+
+/**
+ * @brief 底盘持续全离线时检测 yaw 悬空带转，条件持续满足后撤驱 yaw
+ *
+ * @param gimbal 云台实例
+ * @param internal 模块私有状态
+ * @param chassis_state 底盘任务发布的运行状态
+ * @param period_s 实测控制周期，单位：s
+ * @return 无返回值
+ */
+static void Gimbal_UpdateYawDrag(Gimbal_t *gimbal, Gimbal_Internal_t *internal, Gimbal_ChassisState_t chassis_state,
+                                 float period_s)
+{
+    /* 在线未自旋与小陀螺均清零离线计时，其余取值按离线累计 */
+    if (chassis_state == GIMBAL_CHASSIS_SPINNING || chassis_state == GIMBAL_CHASSIS_ONLINE)
+    {
+        internal->chassis_offline_s = 0.0f;
+    }
+    else
+    {
+        internal->chassis_offline_s = fminf(GIMBAL_CHASSIS_OFFLINE_TIME_S, internal->chassis_offline_s + period_s);
+    }
+
+    /* 运行状态保证两种转速有限，编码器在转而上部惯性静止且持续足够时间判为悬空带转 */
+    const Gimbal_Axis_t *const yaw = &gimbal->yaw;
+    const bool dragged = yaw->state == GIMBAL_AXIS_RUNNING &&
+                         internal->chassis_offline_s >= GIMBAL_CHASSIS_OFFLINE_TIME_S &&
+                         fabsf(yaw->motor_speed_rad_s - yaw->speed_rad_s) > GIMBAL_YAW_DRAG_RAD_S &&
+                         fabsf(yaw->speed_rad_s) < GIMBAL_YAW_DRAG_IMU_STILL_RAD_S;
+    internal->yaw_drag_s = dragged ? internal->yaw_drag_s + period_s : 0.0f;
+    if (internal->yaw_drag_s >= GIMBAL_YAW_DRAG_TIME_S)
+    {
+        Gimbal_StopAxis(&gimbal->yaw, &internal->yaw, GIMBAL_AXIS_TRIPPED);
+    }
 }
 
 /* Exported functions ------------------------------------------------------- */
@@ -975,9 +1011,7 @@ int8_t Gimbal_Init(Gimbal_t *gimbal, const Gimbal_Config_t *config, float freque
     /* 惯性角速度滤波按控制频率一次算出系数，延迟单元已由上面的 memset 清零 */
     LowPassFilter2p_Init(&gimbal_internal.yaw_rate_lpf, frequency_hz, GIMBAL_YAW_RATE_LPF_HZ);
     LowPassFilter2p_Init(&gimbal_internal.pitch_rate_lpf, frequency_hz, GIMBAL_RATE_LPF_HZ);
-    NotchFilter_Init(&gimbal_internal.yaw_rate_notch, frequency_hz, GIMBAL_YAW_RATE_NOTCH_HZ, GIMBAL_RATE_NOTCH_BW_HZ);
-    NotchFilter_Init(&gimbal_internal.pitch_rate_notch, frequency_hz, GIMBAL_RATE_NOTCH_HZ,
-                     GIMBAL_RATE_NOTCH_BW_HZ);
+    NotchFilter_Init(&gimbal_internal.pitch_rate_notch, frequency_hz, GIMBAL_RATE_NOTCH_HZ, GIMBAL_RATE_NOTCH_BW_HZ);
     if (Gimbal_InitAxis(&gimbal->yaw, &gimbal_internal.yaw, &saved_config.yaw, frequency_hz) != 0 ||
         Gimbal_InitAxis(&gimbal->pitch, &gimbal_internal.pitch, &saved_config.pitch, frequency_hz) != 0)
     {
@@ -1003,49 +1037,26 @@ void Gimbal_Control(Gimbal_t *gimbal, const Gimbal_Command_t *command, Gimbal_Ch
 {
     /* 在线调参只在 Control 入口复制并校验，失败时不采纳快照中的任何字段 */
     const Gimbal_Config_t snapshot = *(const volatile Gimbal_Config_t *)&gimbal->config;
-    Gimbal_Axis_t *const axes[GIMBAL_AXIS_COUNT] = { &gimbal->yaw, &gimbal->pitch };
-    Gimbal_AxisInternal_t *const internals[GIMBAL_AXIS_COUNT] = { &gimbal_internal.yaw, &gimbal_internal.pitch };
-    const Gimbal_AxisConfig_t *const configs[GIMBAL_AXIS_COUNT] = { &snapshot.yaw, &snapshot.pitch };
-    const Gimbal_Feedforward_t feedforwards[GIMBAL_AXIS_COUNT] =
-    {
-        GIMBAL_FEEDFORWARD_YAW_FRICTION,
-        GIMBAL_FEEDFORWARD_PITCH_GRAVITY,
-    };
     gimbal->config_valid = Gimbal_IsConfigValid(&snapshot, 1.0f / gimbal_internal.yaw.speed_pid.dt_min);
-    if (!gimbal->config_valid || !isfinite(period_s) || period_s <= 0.0f || period_s > GIMBAL_MAX_PERIOD_S)
+    /* 区间比较同时拒绝非数值与无穷大周期 */
+    if (!gimbal->config_valid || !(period_s > 0.0f && period_s <= GIMBAL_MAX_PERIOD_S))
     {
-        for (uint32_t i = 0U; i < GIMBAL_AXIS_COUNT; ++i)
-        {
-            Gimbal_StopAxis(axes[i], internals[i], GIMBAL_AXIS_FAULT);
-        }
+        Gimbal_FaultAllAxes(gimbal, &gimbal_internal);
         return;
     }
     gimbal_internal.control_config = snapshot;
-    for (uint32_t i = 0U; i < GIMBAL_AXIS_COUNT; ++i)
-    {
-        Gimbal_ApplyAxisConfig(axes[i], internals[i], configs[i]);
-    }
+    Gimbal_ApplyAxisConfig(&gimbal->yaw, &gimbal_internal.yaw, &snapshot.yaw);
+    Gimbal_ApplyAxisConfig(&gimbal->pitch, &gimbal_internal.pitch, &snapshot.pitch);
 
     /* 无命令表示主动待机，模式非法时两轴转故障 */
     const Gimbal_Command_t relax_command = { .mode = GIMBAL_MODE_RELAX };
     const Gimbal_Command_t *const active_command = command != NULL ? command : &relax_command;
     const Gimbal_Mode_t mode = active_command->mode;
-    const bool mode_changed = mode != gimbal->mode;
     if ((unsigned)mode > GIMBAL_MODE_ANGLE)
     {
-        for (uint32_t i = 0U; i < GIMBAL_AXIS_COUNT; ++i)
-        {
-            Gimbal_StopAxis(axes[i], internals[i], GIMBAL_AXIS_FAULT);
-        }
+        Gimbal_FaultAllAxes(gimbal, &gimbal_internal);
         return;
     }
-
-    /* 公开命令先解析为轴内设定值，姿态捕获及保护的覆盖优先于增量 */
-    const bool valid[GIMBAL_AXIS_COUNT] =
-    {
-        Gimbal_ResolveSetpoint(axes[0], internals[0], &active_command->yaw, mode, period_s),
-        Gimbal_ResolveSetpoint(axes[1], internals[1], &active_command->pitch, mode, period_s),
-    };
 
     /* 共用源故障只在人工回待机后解除，下一轮等待新的有效快照 */
     if (mode == GIMBAL_MODE_RELAX && gimbal->imu_state == GIMBAL_IMU_FAULT)
@@ -1054,28 +1065,24 @@ void Gimbal_Control(Gimbal_t *gimbal, const Gimbal_Command_t *command, Gimbal_Ch
         gimbal_internal.imu.valid = false;
     }
 
-    /* 待机起控或失联恢复时捕获当前姿态，避免追赶停止前的旧目标 */
-    if (mode == GIMBAL_MODE_ANGLE && gimbal->imu_state == GIMBAL_IMU_READY)
+    /* 两轴独立解析命令并推进状态机，非法目标只使对应轴进入故障 */
+    Gimbal_Axis_t *const axes[GIMBAL_AXIS_COUNT] = { &gimbal->yaw, &gimbal->pitch };
+    Gimbal_AxisInternal_t *const internals[GIMBAL_AXIS_COUNT] = { &gimbal_internal.yaw, &gimbal_internal.pitch };
+    const Gimbal_AxisConfig_t *const configs[GIMBAL_AXIS_COUNT] = { &snapshot.yaw, &snapshot.pitch };
+    const Gimbal_AxisCommand_t *const commands[GIMBAL_AXIS_COUNT] = { &active_command->yaw, &active_command->pitch };
+    const Gimbal_Feedforward_t feedforwards[GIMBAL_AXIS_COUNT] =
     {
-        for (uint32_t i = 0U; i < GIMBAL_AXIS_COUNT; ++i)
-        {
-            if (valid[i] && internals[i]->feedback_time_us != UINT64_MAX &&
-                (axes[i]->state == GIMBAL_AXIS_RELAX || axes[i]->state == GIMBAL_AXIS_OFFLINE || mode_changed))
-            {
-                internals[i]->setpoint.target_angle_deg = axes[i]->angle_deg;
-                internals[i]->setpoint.target_speed_rad_s = 0.0f;
-            }
-        }
-    }
-
-    /* 两轴独立推进状态机，非法目标只使对应轴进入故障 */
+        GIMBAL_FEEDFORWARD_YAW_FRICTION,
+        GIMBAL_FEEDFORWARD_PITCH_GRAVITY,
+    };
+    const bool mode_changed = mode != gimbal->mode;
     const bool imu_ready = gimbal->imu_state == GIMBAL_IMU_READY;
     for (uint32_t i = 0U; i < GIMBAL_AXIS_COUNT; ++i)
     {
-        if (valid[i])
+        if (Gimbal_ResolveSetpoint(axes[i], internals[i], commands[i], mode, period_s))
         {
-            Gimbal_ControlAxis(axes[i], internals[i], configs[i], mode, mode_changed, &internals[i]->setpoint,
-                               period_s, imu_ready, feedforwards[i]);
+            Gimbal_ControlAxis(axes[i], internals[i], configs[i], &snapshot, mode, mode_changed, period_s, imu_ready,
+                               feedforwards[i]);
         }
         else
         {
@@ -1083,28 +1090,8 @@ void Gimbal_Control(Gimbal_t *gimbal, const Gimbal_Command_t *command, Gimbal_Ch
         }
     }
 
-    /* 小陀螺由底盘在线与已采纳的自旋命令共同确认，在线未自旋不混同为小陀螺 */
-    if (chassis_state == GIMBAL_CHASSIS_SPINNING || chassis_state == GIMBAL_CHASSIS_ONLINE)
-    {
-        gimbal_internal.chassis_offline_s = 0.0f;
-    }
-    else
-    {
-        gimbal_internal.chassis_offline_s = fminf(GIMBAL_CHASSIS_OFFLINE_TIME_S,
-            gimbal_internal.chassis_offline_s + period_s);
-    }
-
-    /* yaw 闭环后仅检查悬空带转，运行状态保证两种转速有限，撤驱在本周期输出闸门前生效 */
-    const Gimbal_Axis_t *const yaw = &gimbal->yaw;
-    const bool running = yaw->state == GIMBAL_AXIS_RUNNING;
-    const bool dragged = running && gimbal_internal.chassis_offline_s >= GIMBAL_CHASSIS_OFFLINE_TIME_S &&
-        fabsf(yaw->motor_speed_rad_s - yaw->speed_rad_s) > GIMBAL_YAW_DRAG_RAD_S &&
-        fabsf(yaw->speed_rad_s) < GIMBAL_YAW_DRAG_IMU_STILL_RAD_S;
-    gimbal_internal.yaw_drag_s = dragged ? gimbal_internal.yaw_drag_s + period_s : 0.0f;
-    if (gimbal_internal.yaw_drag_s >= GIMBAL_YAW_DRAG_TIME_S)
-    {
-        Gimbal_StopAxis(&gimbal->yaw, &gimbal_internal.yaw, GIMBAL_AXIS_TRIPPED);
-    }
+    /* yaw 闭环后检查悬空带转，撤驱在本周期输出闸门前生效 */
+    Gimbal_UpdateYawDrag(gimbal, &gimbal_internal, chassis_state, period_s);
     gimbal->mode = mode;
 }
 

@@ -74,8 +74,8 @@ typedef enum
 
 /*
  * 单轴配置，运行中可由调试器修改，模块每周期校验并采纳
- * 修改零点或 reversed 后运行中的该轴闭环进入故障；PID 增益、积分限幅或输出限幅变化时清空对应积分
- * d_cutoff_freq 只在初始化时生效
+ * 修改零点或 reversed 后运行或失联中的该轴进入故障；PID 任一参数变化时清空对应积分
+ * d_cutoff_freq 或速度环 k 变化时按当前反馈重建微分滤波
  */
 typedef struct
 {
@@ -209,7 +209,7 @@ void Gimbal_UpdateFeedback(Gimbal_t *gimbal, const MOTOR_RM_Feedback_t *yaw_moto
  * @param gimbal 云台实例
  * @param command 只读云台命令，为 NULL 时按 RELAX 处理，起控及恢复时内部捕获姿态并清零前馈
  * @param chassis_state 底盘任务发布的离线、在线未自旋或在线小陀螺状态
- * @param period_s 实际控制间隔，单位：s，范围 (0, 0.1]，超出时运行中的轴进入故障
+ * @param period_s 实际控制间隔，单位：s，范围 (0, 0.1]，超出时两轴进入故障
  * @return 无返回值
  */
 void Gimbal_Control(Gimbal_t *gimbal, const Gimbal_Command_t *command,
