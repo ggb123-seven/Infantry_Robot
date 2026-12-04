@@ -239,9 +239,9 @@ const Gimbal_Config_t gimbal_config =
         {
             .k = 0.45f,
             .p = 1.0f,
-            .i = 0.0f,
+            .i = 3.0f,
             .d = 0.00008f,
-            .i_limit = 1.0f,
+            .i_limit = 0.2667f, /* 积分累计值上限，积分输出上限 0.2667×3=0.8 A，与仿真一致 */
             .out_limit = 1.0f,
             .d_cutoff_freq = -1.0f,
             .range = 0.0f,
@@ -283,7 +283,7 @@ const Gimbal_Config_t gimbal_config =
     .feedback_timeout_s = 0.09f,
     .imu_timeout_s = 0.01f,
     .yaw_friction_current_a = 0.2648070877f,
-    .yaw_friction_smoothing_rad_s = 0.2f,
+    .yaw_friction_smoothing_rad_s = 0.7f, /* 由 0.2 加宽，零速斜率降至约 0.37 A/(rad/s)，上板实测消除 160.8° 处 7.23 Hz 极限环 */
     .yaw_friction_linear_a_per_rad_s = -0.0055278781f,
     .yaw_friction_quadratic_a_per_rad_s2 = 0.00195745266f,
     .yaw_friction_max_speed_rad_s = 3.4f,
