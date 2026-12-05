@@ -3,7 +3,7 @@
  *
  * 按 500 Hz 控制周期把 yaw 角度指令、角度、速度目标、角速度与输出电流写入静态缓冲
  * 供 EmberProbe 分片导出后做速度环与角度环系统辨识，不参与控制计算
- * 缓冲放在 CCM，不占用主 RAM；正式固件把 MOTOR_GIMBAL_ENABLE_DEBUG_LOG 置 0 即不分配缓冲
+ * 缓冲放在 CCM，不占用主 RAM；默认关闭，置 MOTOR_GIMBAL_ENABLE_DEBUG_LOG 为 1 才分配缓冲
  */
 
 #pragma once
@@ -18,9 +18,9 @@ extern "C"
 #include <stdint.h>
 
 /* Private define ----------------------------------------------------------- */
-/* 记录编译开关，辨识期间默认打开；正式固件置 0 */
+/* 记录编译开关，默认关闭；需要片上辨识时置 1，重新构建后生效 */
 #ifndef MOTOR_GIMBAL_ENABLE_DEBUG_LOG
-#define MOTOR_GIMBAL_ENABLE_DEBUG_LOG (1)
+#define MOTOR_GIMBAL_ENABLE_DEBUG_LOG (0)
 #endif
 
 #if MOTOR_GIMBAL_ENABLE_DEBUG_LOG
