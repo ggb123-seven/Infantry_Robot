@@ -1,0 +1,238 @@
+/* Includes ---------------------------------------------------------------------- */
+#include "io/hik_camera.hpp"
+
+#include <cstdio>
+#include <cstring>
+
+#include "MvCameraControl.h"
+
+namespace vision
+{
+HikCamera::HikCamera(const HikCameraConfig &config) : config_(config)
+{
+    stats_.connected = false;
+}
+
+HikCamera::~HikCamera()
+{
+    Stop();
+}
+
+void HikCamera::Start()
+{
+    if (running_.exchange(true))
+    {
+        return;
+    }
+    thread_ = std::thread(&HikCamera::Run, this);
+}
+
+void HikCamera::Stop()
+{
+    running_ = false;
+    if (thread_.joinable())
+    {
+        thread_.join();
+    }
+}
+
+bool HikCamera::GetLatestFrame(CameraFrame &frame, uint64_t last_seq) const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (latest_.seq == 0 || latest_.seq <= last_seq)
+    {
+        return false;
+    }
+    frame = latest_;
+    return true;
+}
+
+CameraStats HikCamera::GetStats() const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    return stats_;
+}
+
+void HikCamera::SleepInterruptible(int ms) const
+{
+    /* 分片睡眠，保证 Stop 能在 10ms 内生效 */
+    for (int waited = 0; waited < ms && running_; waited += 10)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+}
+
+void HikCamera::SetFloat(const char *name, double value)
+{
+    const int ret = MV_CC_SetFloatValue(handle_, name, static_cast<float>(value));
+    if (ret != MV_OK)
+    {
+        std::fprintf(stderr, "[camera] SetFloat(%s, %g) 失败: %#x\n", name, value,
+                     static_cast<unsigned int>(ret));
+        std::lock_guard<std::mutex> lock(mutex_);
+        stats_.param_failures++;
+    }
+}
+
+void HikCamera::SetEnum(const char *name, unsigned int value)
+{
+    const int ret = MV_CC_SetEnumValue(handle_, name, value);
+    if (ret != MV_OK)
+    {
+        std::fprintf(stderr, "[camera] SetEnum(%s, %u) 失败: %#x\n", name, value,
+                     static_cast<unsigned int>(ret));
+        std::lock_guard<std::mutex> lock(mutex_);
+        stats_.param_failures++;
+    }
+}
+
+bool HikCamera::Open()
+{
+    MV_CC_DEVICE_INFO_LIST list;
+    std::memset(&list, 0, sizeof(list));
+    if (MV_CC_EnumDevices(MV_USB_DEVICE, &list) != MV_OK || list.nDeviceNum == 0)
+    {
+        return false;
+    }
+
+    /* 只取第一个设备；多相机场景再按序列号选 */
+    if (MV_CC_CreateHandle(&handle_, list.pDeviceInfo[0]) != MV_OK)
+    {
+        handle_ = nullptr;
+        return false;
+    }
+    if (MV_CC_OpenDevice(handle_) != MV_OK)
+    {
+        MV_CC_DestroyHandle(handle_);
+        handle_ = nullptr;
+        return false;
+    }
+
+    /* 不改 ROI：分辨率沿用相机用户参数集里保存的值 */
+    SetEnum("TriggerMode", 0);        /* 关闭外部触发，自由运行 */
+    SetEnum("BalanceWhiteAuto", 2);   /* 自动白平衡：连续 */
+    SetEnum("ExposureAuto", 0);       /* 手动曝光 */
+    SetEnum("GainAuto", 0);           /* 手动增益 */
+    SetFloat("ExposureTime", config_.exposure_us);
+    SetFloat("Gain", config_.gain);
+    if (config_.frame_rate > 0.0)
+    {
+        const int ret = MV_CC_SetFrameRate(handle_, static_cast<float>(config_.frame_rate));
+        if (ret != MV_OK)
+        {
+            std::fprintf(stderr, "[camera] SetFrameRate 失败: %#x\n", static_cast<unsigned int>(ret));
+            std::lock_guard<std::mutex> lock(mutex_);
+            stats_.param_failures++;
+        }
+    }
+
+    if (MV_CC_StartGrabbing(handle_) != MV_OK)
+    {
+        Close();
+        return false;
+    }
+    return true;
+}
+
+void HikCamera::Close()
+{
+    if (handle_ == nullptr)
+    {
+        return;
+    }
+    MV_CC_StopGrabbing(handle_);
+    MV_CC_CloseDevice(handle_);
+    MV_CC_DestroyHandle(handle_);
+    handle_ = nullptr;
+}
+
+void HikCamera::Run()
+{
+    while (running_)
+    {
+        if (!Open())
+        {
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                stats_.open_failures++;
+            }
+            SleepInterruptible(config_.reconnect_ms);
+            continue;
+        }
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            stats_.connected = true;
+        }
+
+        int timeouts = 0;
+        while (running_)
+        {
+            MV_FRAME_OUT raw;
+            std::memset(&raw, 0, sizeof(raw));
+            const int ret = MV_CC_GetImageBuffer(handle_, &raw, static_cast<unsigned int>(config_.timeout_ms));
+            if (ret != MV_OK)
+            {
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    stats_.timeouts++;
+                }
+                if (++timeouts >= config_.max_timeouts)
+                {
+                    break;
+                }
+                continue;
+            }
+            timeouts = 0;
+            const auto rx_time = std::chrono::steady_clock::now();
+
+            const int width = raw.stFrameInfo.nWidth;
+            const int height = raw.stFrameInfo.nHeight;
+            work_.resize(static_cast<size_t>(width) * static_cast<size_t>(height) * 3);
+
+            /* 用 SDK 自带转换，Bayer 与灰度等格式都由它处理，不支持时返回错误而不是抛异常 */
+            MV_CC_PIXEL_CONVERT_PARAM cvt;
+            std::memset(&cvt, 0, sizeof(cvt));
+            cvt.nWidth = raw.stFrameInfo.nWidth;
+            cvt.nHeight = raw.stFrameInfo.nHeight;
+            cvt.pSrcData = raw.pBufAddr;
+            cvt.nSrcDataLen = raw.stFrameInfo.nFrameLen;
+            cvt.enSrcPixelType = raw.stFrameInfo.enPixelType;
+            cvt.enDstPixelType = PixelType_Gvsp_BGR8_Packed;
+            cvt.pDstBuffer = work_.data();
+            cvt.nDstBufferSize = static_cast<unsigned int>(work_.size());
+            const int cvt_ret = MV_CC_ConvertPixelType(handle_, &cvt);
+
+            const uint32_t frame_num = raw.stFrameInfo.nFrameNum;
+            const uint64_t device_ts = (static_cast<uint64_t>(raw.stFrameInfo.nDevTimeStampHigh) << 32) |
+                                       static_cast<uint64_t>(raw.stFrameInfo.nDevTimeStampLow);
+            MV_CC_FreeImageBuffer(handle_, &raw);
+
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (cvt_ret != MV_OK)
+            {
+                stats_.convert_failures++;
+                continue;
+            }
+            latest_.bgr.swap(work_);
+            latest_.width = width;
+            latest_.height = height;
+            latest_.seq = next_seq_++;
+            latest_.frame_num = frame_num;
+            latest_.device_ts = device_ts;
+            latest_.rx_time = rx_time;
+            stats_.frames++;
+        }
+
+        Close();
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            stats_.connected = false;
+            if (running_)
+            {
+                stats_.reconnects++;
+            }
+        }
+        SleepInterruptible(config_.reconnect_ms);
+    }
+}
+}  // namespace vision
