@@ -125,6 +125,30 @@ bool HikCamera::Open()
             stats_.param_failures++;
         }
     }
+    else
+    {
+        /* 相机会保留上次设置的限帧，填 0 时必须显式关闭，否则实际帧率不是满速 */
+        const int ret = MV_CC_SetBoolValue(handle_, "AcquisitionFrameRateEnable", false);
+        if (ret != MV_OK)
+        {
+            std::fprintf(stderr, "[camera] 关闭限帧失败: %#x\n", static_cast<unsigned int>(ret));
+            std::lock_guard<std::mutex> lock(mutex_);
+            stats_.param_failures++;
+        }
+    }
+
+    /* 必须在 StartGrabbing 之前设置：SDK 默认只有 1 个节点，转换期间新帧无处存放会被直接丢弃 */
+    if (config_.image_node_num > 0)
+    {
+        const int ret = MV_CC_SetImageNodeNum(handle_, config_.image_node_num);
+        if (ret != MV_OK)
+        {
+            std::fprintf(stderr, "[camera] SetImageNodeNum(%u) 失败: %#x\n", config_.image_node_num,
+                         static_cast<unsigned int>(ret));
+            std::lock_guard<std::mutex> lock(mutex_);
+            stats_.param_failures++;
+        }
+    }
 
     if (MV_CC_StartGrabbing(handle_) != MV_OK)
     {
@@ -200,7 +224,10 @@ void HikCamera::Run()
             cvt.enDstPixelType = PixelType_Gvsp_BGR8_Packed;
             cvt.pDstBuffer = work_.data();
             cvt.nDstBufferSize = static_cast<unsigned int>(work_.size());
+            const auto cvt_begin = std::chrono::steady_clock::now();
             const int cvt_ret = MV_CC_ConvertPixelType(handle_, &cvt);
+            const double cvt_ms =
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - cvt_begin).count();
 
             const uint32_t frame_num = raw.stFrameInfo.nFrameNum;
             const uint64_t device_ts = (static_cast<uint64_t>(raw.stFrameInfo.nDevTimeStampHigh) << 32) |
@@ -208,6 +235,12 @@ void HikCamera::Run()
             MV_CC_FreeImageBuffer(handle_, &raw);
 
             std::lock_guard<std::mutex> lock(mutex_);
+            stats_.convert_count++;
+            stats_.convert_ms_total += cvt_ms;
+            if (cvt_ms > stats_.convert_ms_max)
+            {
+                stats_.convert_ms_max = cvt_ms;
+            }
             if (cvt_ret != MV_OK)
             {
                 stats_.convert_failures++;

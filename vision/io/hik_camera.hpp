@@ -24,6 +24,7 @@ struct HikCameraConfig
     int timeout_ms = 100;         /* 单次取帧超时，单位：ms */
     int max_timeouts = 3;         /* 连续超时达到该次数后判定掉线并重开 */
     int reconnect_ms = 500;       /* 重新打开设备前的等待时间，单位：ms */
+    unsigned int image_node_num = 4;  /* SDK 取图缓冲节点数；SDK 默认 1，转换期间会被占住导致丢帧，小于等于 0 表示沿用 SDK 默认 */
 };
 
 struct CameraFrame
@@ -46,6 +47,9 @@ struct CameraStats
     uint64_t open_failures;      /* 打开设备失败次数 */
     uint64_t reconnects;         /* 掉线后重开次数 */
     uint64_t param_failures;     /* 参数设置失败次数 */
+    uint64_t convert_count;      /* 参与耗时统计的转换次数 */
+    double convert_ms_total;     /* 转换累计耗时，单位：ms，除以 convert_count 得平均值 */
+    double convert_ms_max;       /* 单次转换最大耗时，单位：ms */
 };
 
 class HikCamera

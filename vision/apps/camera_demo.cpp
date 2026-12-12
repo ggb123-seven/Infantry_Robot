@@ -1,7 +1,8 @@
 /*
  * 相机联调程序：只取图，不连下位机
- * 用法：camera_demo [秒数=10] [曝光us=5000] [增益=0] [保存路径.ppm]
- * 每秒打印帧率、分辨率与统计；给了保存路径则结束时存最后一帧
+ * 用法：camera_demo [秒数=10] [曝光us=5000] [增益=0] [保存路径.ppm] [限帧fps=150] [节点数=4]
+ * 每秒打印帧率、分辨率、转换耗时与统计；给了保存路径则结束时存最后一帧，保存路径填 - 表示不保存
+ * 限帧填 0 表示不限帧（会显式关闭相机里残留的限帧），节点数填 0 表示沿用 SDK 默认值
  */
 
 /* Includes ---------------------------------------------------------------------- */
@@ -43,7 +44,15 @@ int main(int argc, char **argv)
     {
         config.gain = std::atof(argv[3]);
     }
-    const char *save_path = (argc > 4) ? argv[4] : nullptr;
+    const char *save_path = (argc > 4 && argv[4][0] != '-') ? argv[4] : nullptr;
+    if (argc > 5)
+    {
+        config.frame_rate = std::atof(argv[5]);
+    }
+    if (argc > 6)
+    {
+        config.image_node_num = static_cast<unsigned int>(std::atoi(argv[6]));
+    }
 
     vision::HikCamera camera(config);
     camera.Start();
@@ -57,6 +66,8 @@ int main(int argc, char **argv)
     auto next_report = std::chrono::steady_clock::now() + std::chrono::seconds(1);
     const auto end_time = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
     uint64_t got = 0;
+    uint64_t last_cvt_count = 0;   /* 上一秒的转换次数，用于算本秒平均耗时 */
+    double last_cvt_total = 0.0;   /* 上一秒的转换累计耗时 */
 
     while (std::chrono::steady_clock::now() < end_time)
     {
@@ -80,9 +91,14 @@ int main(int argc, char **argv)
         {
             next_report += std::chrono::seconds(1);
             const vision::CameraStats s = camera.GetStats();
-            std::printf("连接=%d 本秒取到=%llu %dx%d 发布=%llu 超时=%llu 转换失败=%llu 重开=%llu 帧号断档=%llu 参数失败=%llu\n",
+            const uint64_t cvt_n = s.convert_count - last_cvt_count;
+            const double cvt_avg = cvt_n > 0 ? (s.convert_ms_total - last_cvt_total) / static_cast<double>(cvt_n) : 0.0;
+            last_cvt_count = s.convert_count;
+            last_cvt_total = s.convert_ms_total;
+            std::printf("连接=%d 本秒取到=%llu %dx%d 转换均值=%.1fms 累计最大=%.1fms 发布=%llu 超时=%llu 转换失败=%llu 重开=%llu 帧号断档=%llu 参数失败=%llu\n",
                         s.connected ? 1 : 0, static_cast<unsigned long long>(got - last_count),
-                        frame.width, frame.height, static_cast<unsigned long long>(s.frames),
+                        frame.width, frame.height, cvt_avg, s.convert_ms_max,
+                        static_cast<unsigned long long>(s.frames),
                         static_cast<unsigned long long>(s.timeouts),
                         static_cast<unsigned long long>(s.convert_failures),
                         static_cast<unsigned long long>(s.reconnects),
