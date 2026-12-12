@@ -18,8 +18,8 @@ namespace vision
 {
 struct HikCameraConfig
 {
-    double exposure_us = 5000.0;  /* 曝光时间，单位：us，手动曝光 */
-    double gain = 0.0;            /* 增益，手动增益 */
+    double exposure_us = 6000.0;  /* 曝光时间，单位：us，手动曝光；限帧 150 时上限约 6600，再大会拉低帧率 */
+    double gain = 12.0;           /* 增益，单位：dB，手动增益；实测该相机 16 可设、17 超出范围，设置失败时相机会保留上次的值 */
     double frame_rate = 150.0;    /* 限帧，单位：FPS，小于等于 0 表示不设置 */
     int timeout_ms = 100;         /* 单次取帧超时，单位：ms */
     int max_timeouts = 3;         /* 连续超时达到该次数后判定掉线并重开 */
