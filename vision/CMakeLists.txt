@@ -22,6 +22,13 @@ add_library(vision_protocol STATIC protocol/crc.cpp protocol/frame.cpp protocol/
 add_library(vision_io STATIC io/serial_port.cpp io/host_link.cpp)
 target_link_libraries(vision_io PUBLIC vision_protocol Threads::Threads)
 
+# USB 复位：按 vid:pid 对设备做端口复位，只依赖 Linux usbfs，不依赖海康 SDK
+add_library(vision_usb STATIC io/usb_reset.cpp)
+
+# 手动复位工具：验证复位后相机能否重新枚举、重新出图
+add_executable(usb_reset_tool apps/usb_reset_tool.cpp)
+target_link_libraries(usb_reset_tool PRIVATE vision_usb)
+
 # 联调程序：只下发零命令，用于确认链路通畅
 add_executable(link_demo apps/link_demo.cpp)
 target_link_libraries(link_demo PRIVATE vision_io)
@@ -38,7 +45,7 @@ find_library(MVS_LIBRARY MvCameraControl
 if(MVS_INCLUDE_DIR AND MVS_LIBRARY)
   add_library(vision_camera STATIC io/hik_camera.cpp)
   target_include_directories(vision_camera PRIVATE ${MVS_INCLUDE_DIR})
-  target_link_libraries(vision_camera PUBLIC ${MVS_LIBRARY} Threads::Threads)
+  target_link_libraries(vision_camera PUBLIC ${MVS_LIBRARY} vision_usb Threads::Threads)
 
   # 相机联调程序：只取图，打印帧率与统计
   add_executable(camera_demo apps/camera_demo.cpp)
