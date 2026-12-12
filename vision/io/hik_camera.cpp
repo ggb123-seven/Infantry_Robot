@@ -1,8 +1,13 @@
 /* Includes ---------------------------------------------------------------------- */
 #include "io/hik_camera.hpp"
 
+#include <cerrno>
 #include <cstdio>
 #include <cstring>
+
+#ifdef __linux__
+#include <sched.h>
+#endif
 
 #include "MvCameraControl.h"
 
@@ -170,8 +175,36 @@ void HikCamera::Close()
     handle_ = nullptr;
 }
 
+void HikCamera::BindCpu()
+{
+#ifdef __linux__
+    if (config_.cpu_affinity.empty())
+    {
+        return;
+    }
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    for (const int cpu : config_.cpu_affinity)
+    {
+        if (cpu >= 0 && cpu < CPU_SETSIZE)
+        {
+            CPU_SET(cpu, &set);
+        }
+    }
+    /* pid 填 0 表示只绑当前线程；之后由本线程打开设备时创建的 SDK 内部线程会继承该掩码，重连重开时同理 */
+    if (sched_setaffinity(0, sizeof(set), &set) != 0)
+    {
+        std::fprintf(stderr, "[camera] 绑核失败，继续不绑核运行: %s\n", std::strerror(errno));
+        std::lock_guard<std::mutex> lock(mutex_);
+        stats_.param_failures++;
+    }
+#endif
+}
+
 void HikCamera::Run()
 {
+    /* 必须在第一次 Open 之前绑核，保证 SDK 内部收帧线程创建时就继承到掩码 */
+    BindCpu();
     while (running_)
     {
         if (!Open())

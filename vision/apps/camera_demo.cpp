@@ -1,8 +1,9 @@
 /*
  * 相机联调程序：只取图，不连下位机
- * 用法：camera_demo [秒数=10] [曝光us=5000] [增益=0] [保存路径.ppm] [限帧fps=150] [节点数=4]
+ * 用法：camera_demo [秒数=10] [曝光us=5000] [增益=0] [保存路径.ppm] [限帧fps=150] [节点数=4] [绑核=4-7]
  * 每秒打印帧率、分辨率、转换耗时与统计；给了保存路径则结束时存最后一帧，保存路径填 - 表示不保存
  * 限帧填 0 表示不限帧（会显式关闭相机里残留的限帧），节点数填 0 表示沿用 SDK 默认值
+ * 绑核写法：4-7 或 4,6 或 4-5,7，填 - 表示不绑核
  */
 
 /* Includes ---------------------------------------------------------------------- */
@@ -10,8 +11,45 @@
 #include <cstdio>
 #include <cstdlib>
 #include <thread>
+#include <vector>
 
 #include "io/hik_camera.hpp"
+
+/* 解析绑核列表，支持逗号分隔与连续区间；遇到无法解析的内容就停止，所以 - 得到空列表（不绑核） */
+static std::vector<int> ParseCpuList(const char *text)
+{
+    std::vector<int> cpus;
+    const char *p = text;
+    while (*p != '\0')
+    {
+        char *end = nullptr;
+        const long first = std::strtol(p, &end, 10);
+        if (end == p)
+        {
+            break;
+        }
+        long last = first;
+        if (*end == '-')
+        {
+            p = end + 1;
+            last = std::strtol(p, &end, 10);
+            if (end == p)
+            {
+                break;
+            }
+        }
+        for (long cpu = first; cpu <= last && cpu < 1024; cpu++)
+        {
+            cpus.push_back(static_cast<int>(cpu));
+        }
+        p = end;
+        if (*p == ',')
+        {
+            p++;
+        }
+    }
+    return cpus;
+}
 
 static bool SavePpm(const char *path, const vision::CameraFrame &frame)
 {
@@ -52,6 +90,10 @@ int main(int argc, char **argv)
     if (argc > 6)
     {
         config.image_node_num = static_cast<unsigned int>(std::atoi(argv[6]));
+    }
+    if (argc > 7)
+    {
+        config.cpu_affinity = ParseCpuList(argv[7]);
     }
 
     vision::HikCamera camera(config);

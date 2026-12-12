@@ -25,6 +25,7 @@ struct HikCameraConfig
     int max_timeouts = 3;         /* 连续超时达到该次数后判定掉线并重开 */
     int reconnect_ms = 500;       /* 重新打开设备前的等待时间，单位：ms */
     unsigned int image_node_num = 4;  /* SDK 取图缓冲节点数；SDK 默认 1，转换期间会被占住导致丢帧，小于等于 0 表示沿用 SDK 默认 */
+    std::vector<int> cpu_affinity = {4, 5, 6, 7};  /* 取图线程及其创建的 SDK 内部线程允许运行的 CPU 核；默认是 RK3588S 的大核，换板子要改；空表示不绑核 */
 };
 
 struct CameraFrame
@@ -92,6 +93,7 @@ public:
 
 private:
     void Run();
+    void BindCpu();
     bool Open();
     void Close();
     void SetFloat(const char *name, double value);
