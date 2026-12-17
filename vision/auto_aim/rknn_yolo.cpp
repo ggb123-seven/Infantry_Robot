@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <fstream>
 #include <iterator>
 #include <stdexcept>
@@ -46,6 +47,19 @@ float Sigmoid(float value)
 {
     const float clipped = std::clamp(value, -80.0F, 80.0F);
     return 1.0F / (1.0F + std::exp(-clipped));
+}
+
+/**
+ * @brief 将 FLOAT16 位型转换为单精度浮点数
+ *
+ * @param bits FLOAT16 原始位型
+ * @return float 转换后的数值
+ */
+float HalfToFloat(uint16_t bits)
+{
+    __fp16 value;
+    std::memcpy(&value, &bits, sizeof(value));
+    return static_cast<float>(value);
 }
 
 /**
@@ -127,6 +141,10 @@ RknnYolo::RknnYolo(const std::string &model_path)
         {
             throw std::runtime_error("模型输入元素数与 640×640 RGB 约定不一致");
         }
+        if (input_attr.fmt != RKNN_TENSOR_NHWC || input_attr.type != RKNN_TENSOR_FLOAT16)
+        {
+            throw std::runtime_error("模型输入必须为 NHWC FLOAT16");
+        }
 
         rknn_tensor_attr output_attr{};
         output_attr.index = 0U;
@@ -141,6 +159,15 @@ RknnYolo::RknnYolo(const std::string &model_path)
         {
             throw std::runtime_error("模型输出形状与 [1,25200,22] 约定不一致");
         }
+        if (output_attr.type != RKNN_TENSOR_FLOAT16)
+        {
+            throw std::runtime_error("模型输出必须为 FLOAT16");
+        }
+
+        /* 预分配复用缓冲，避免每帧反复清零、分配和转换输出 */
+        canvas_ = cv::Mat::zeros(kInputSide, kInputSide, CV_8UC3);
+        rgb_ = cv::Mat::zeros(kInputSide, kInputSide, CV_8UC3);
+        half_input_.create(kInputSide, kInputSide, CV_16FC3);
     }
     catch (...)
     {
@@ -177,34 +204,28 @@ std::vector<Armor> RknnYolo::Detect(const cv::Mat &bgr_image, double &inference_
                                   static_cast<double>(kInputSide) / bgr_image.cols);
     const int resized_width = static_cast<int>(bgr_image.cols * scale);
     const int resized_height = static_cast<int>(bgr_image.rows * scale);
-    cv::Mat canvas = cv::Mat::zeros(kInputSide, kInputSide, CV_8UC3);
+    /* 输入尺寸变化时清空复用画布，避免补黑区域残留上一帧内容 */
+    if (resized_width != static_cast<int>(scaled_width_) || resized_height != static_cast<int>(scaled_height_))
+    {
+        canvas_.setTo(cv::Scalar::all(0));
+        rgb_.setTo(cv::Scalar::all(0));
+        scaled_width_ = static_cast<uint32_t>(resized_width);
+        scaled_height_ = static_cast<uint32_t>(resized_height);
+    }
 
-    /* 左上对齐缩放图像，剩余区域补黑并转换为 RGB */
-    cv::Mat resized = canvas(cv::Rect(0, 0, resized_width, resized_height));
+    /* 左上对齐缩放图像，剩余区域补黑并转换为模型要求的 RGB FLOAT16 输入 */
+    cv::Mat resized = canvas_(cv::Rect(0, 0, resized_width, resized_height));
     cv::resize(bgr_image, resized, resized.size(), 0.0, 0.0, cv::INTER_LINEAR);
-    cv::Mat rgb_image;
-    cv::cvtColor(canvas, rgb_image, cv::COLOR_BGR2RGB);
+    cv::cvtColor(canvas_, rgb_, cv::COLOR_BGR2RGB);
+    rgb_.convertTo(half_input_, CV_16F, 1.0 / 255.0);
 
-    /* 执行 NPU 推理并解码模型输出 */
-    const std::vector<float> output = Infer(rgb_image, inference_ms);
-    return Decode(output, bgr_image);
-}
-
-/**
- * @brief 执行图像预处理和 RKNN 推理
- *
- * @param rgb_image 输入 RGB 图像
- * @param inference_ms NPU 单次推理耗时，单位：ms
- * @return std::vector<float> 模型输出张量
- */
-std::vector<float> RknnYolo::Infer(const cv::Mat &rgb_image, double &inference_ms)
-{
+    /* 直通提交原生 FLOAT16 NHWC 输入，省去每帧的 uint8 转换与拷贝 */
     rknn_input input{};
     input.index = 0U;
-    input.buf = const_cast<uint8_t *>(rgb_image.data);
-    input.size = static_cast<uint32_t>(rgb_image.total() * rgb_image.elemSize());
-    input.pass_through = 0U;
-    input.type = RKNN_TENSOR_UINT8;
+    input.buf = half_input_.data;
+    input.size = static_cast<uint32_t>(half_input_.total() * half_input_.elemSize());
+    input.pass_through = 1U;
+    input.type = RKNN_TENSOR_FLOAT16;
     input.fmt = RKNN_TENSOR_NHWC;
 
     int status = rknn_inputs_set(context_, 1U, &input);
@@ -222,45 +243,45 @@ std::vector<float> RknnYolo::Infer(const cv::Mat &rgb_image, double &inference_m
     }
     inference_ms = std::chrono::duration<double, std::milli>(stop - start).count();
 
-    rknn_output rknn_result{};
-    rknn_result.index = 0U;
-    rknn_result.want_float = 1U;
-    status = rknn_outputs_get(context_, 1U, &rknn_result, nullptr);
+    /* 直接读取原生 FLOAT16 输出，避免 want_float 转换与整块张量复制 */
+    rknn_output result{};
+    result.index = 0U;
+    result.want_float = 0U;
+    status = rknn_outputs_get(context_, 1U, &result, nullptr);
     if (status != RKNN_SUCC)
     {
         throw RknnFailure("读取模型输出", status);
     }
 
-    const uint32_t expected_bytes = kCandidateCount * kFeatureCount * sizeof(float);
-    if (rknn_result.size < expected_bytes)
+    const uint32_t expected_bytes = kCandidateCount * kFeatureCount * sizeof(uint16_t);
+    if (result.size < expected_bytes)
     {
-        rknn_outputs_release(context_, 1U, &rknn_result);
+        rknn_outputs_release(context_, 1U, &result);
         throw std::runtime_error("模型输出字节数不足");
     }
 
-    const float *output_data = static_cast<const float *>(rknn_result.buf);
-    std::vector<float> output;
+    std::vector<Armor> armors;
     try
     {
-        output.assign(output_data, output_data + kCandidateCount * kFeatureCount);
+        armors = Decode(static_cast<const uint16_t *>(result.buf), bgr_image);
     }
     catch (...)
     {
-        rknn_outputs_release(context_, 1U, &rknn_result);
+        rknn_outputs_release(context_, 1U, &result);
         throw;
     }
-    rknn_outputs_release(context_, 1U, &rknn_result);
-    return output;
+    rknn_outputs_release(context_, 1U, &result);
+    return armors;
 }
 
 /**
- * @brief 解码模型输出并筛选装甲板
+ * @brief 解码模型的 FLOAT16 输出并筛选装甲板
  *
- * @param output 模型输出张量
+ * @param output 模型原生 FLOAT16 输出缓冲区
  * @param bgr_image 输入 BGR 图像
  * @return std::vector<Armor> 原图坐标系下的检测结果
  */
-std::vector<Armor> RknnYolo::Decode(const std::vector<float> &output, const cv::Mat &bgr_image)
+std::vector<Armor> RknnYolo::Decode(const uint16_t *output, const cv::Mat &bgr_image)
 {
     const double scale = std::min(static_cast<double>(kInputSide) / bgr_image.rows,
                                   static_cast<double>(kInputSide) / bgr_image.cols);
@@ -270,28 +291,41 @@ std::vector<Armor> RknnYolo::Decode(const std::vector<float> &output, const cv::
     std::vector<cv::Rect> boxes;
     std::vector<std::vector<cv::Point2f>> armor_points;
 
-    /* 按模型输出置信度筛选候选框并还原四角点 */
+    /* 先按置信度过滤，再展开高分候选并检查全部字段 */
     for (uint32_t row_index = 0U; row_index < kCandidateCount; ++row_index)
     {
-        const float *row = output.data() + row_index * kFeatureCount;
-        if (!std::all_of(row, row + kFeatureCount, [](float value) { return std::isfinite(value); }))
+        const uint16_t *row = output + row_index * kFeatureCount;
+        const float logit = HalfToFloat(row[8]);
+        if (!std::isfinite(logit))
         {
             continue;
         }
 
-        const float confidence = Sigmoid(row[8]);
+        const float confidence = Sigmoid(logit);
         if (confidence < kScoreThreshold)
         {
             continue;
         }
 
-        const int color_id = static_cast<int>(std::max_element(row + 9, row + 13) - (row + 9));
-        const int name_id = static_cast<int>(std::max_element(row + 13, row + 22) - (row + 13));
+        float values[kFeatureCount];
+        bool all_finite = true;
+        for (uint32_t feature = 0U; feature < kFeatureCount; ++feature)
+        {
+            values[feature] = HalfToFloat(row[feature]);
+            all_finite = all_finite && std::isfinite(values[feature]);
+        }
+        if (!all_finite)
+        {
+            continue;
+        }
+
+        const int color_id = static_cast<int>(std::max_element(values + 9, values + 13) - (values + 9));
+        const int name_id = static_cast<int>(std::max_element(values + 13, values + 22) - (values + 13));
         std::vector<cv::Point2f> points{
-            {static_cast<float>(row[0] / scale), static_cast<float>(row[1] / scale)},
-            {static_cast<float>(row[6] / scale), static_cast<float>(row[7] / scale)},
-            {static_cast<float>(row[4] / scale), static_cast<float>(row[5] / scale)},
-            {static_cast<float>(row[2] / scale), static_cast<float>(row[3] / scale)}};
+            {static_cast<float>(values[0] / scale), static_cast<float>(values[1] / scale)},
+            {static_cast<float>(values[6] / scale), static_cast<float>(values[7] / scale)},
+            {static_cast<float>(values[4] / scale), static_cast<float>(values[5] / scale)},
+            {static_cast<float>(values[2] / scale), static_cast<float>(values[3] / scale)}};
 
         const float min_x = std::min({points[0].x, points[1].x, points[2].x, points[3].x});
         const float max_x = std::max({points[0].x, points[1].x, points[2].x, points[3].x});

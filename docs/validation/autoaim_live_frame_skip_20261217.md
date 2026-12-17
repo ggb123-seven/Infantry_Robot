@@ -49,3 +49,28 @@
   2. 3 个 RKNN 上下文并行推理，目标让吞吐接近或超过 30 FPS
   3. 把「只取最新帧」改为有界队列顺序取帧，并显式记录每帧的送检/丢弃原因
   4. 需要现场配合时再保存一段原始相机帧，逐帧回放离线检测确认跳帧与漏检的对应关系
+
+## 2026-12-17 实机修改与验证
+
+### 检测器单帧优化（`vision/auto_aim/rknn_yolo.*`）
+
+- 输入改为 FLOAT16 NHWC 直通：复用 640×640 画布，缩放、转 RGB 后用 `convertTo(CV_16F, 1.0/255.0)` 写入预分配缓冲，再以 `pass_through=1` 提交
+- 此前的 `/tmp` 基准：同一张图输入提交从 11.05 ms 降到 0.29 ms，输出相对 uint8 路径 `max_abs_diff=0`
+- 输出改读原生 FLOAT16（`want_float=0`），解码时只对过阈值候选展开全部字段，去掉 float 输出转换与整块复制；构造时校验模型输入为 NHWC FLOAT16、输出为 FLOAT16
+- 板端 10 张 eval10 图像回归：检测数量、角点、置信度与改动前逐字节一致；`processing_ms` 从改动前的 58.2–100.3 ms 降到 42.2–77.9 ms（同批图，含 NPU 波动）
+
+### 相机模式三路并行（`vision/apps/autoaim_camera_live.cpp`）
+
+- 三个 RKNN 上下文各由一个工作线程持有；调度线程只做 `GetLatestFrame` → 入队，队列容量 12 帧，满时丢弃最旧帧并打印 `reason=queue_full`，未取到的帧打印 `reason=dispatch_missed`
+- 新增 `--fps N` 选项设置相机帧率（0–150，默认 150）；原有位置参数和 `--video` 用法保持兼容
+- 150 FPS / 8 秒：送检 359 / 1110 帧，`inference_fps` 44–48（改前 12.3–13.6），`queue_full` 704，`dispatch_missed` 46，`shutdown_before_inference` 1；吞吐约为改前 3.4 倍，但仍跟不上 150 FPS 采集
+- 30 FPS / 8 秒：源帧 224，送检 223，收尾 1 帧未送检，`queue_full` 0，`dispatch_missed` 0，`source_fps` 与 `inference_fps` 同为 30；与 30 FPS 视频逐帧喂入等价，每一帧都过检测
+- 30 FPS xvfb 窗口模式 6 秒：送检 167 / 169，`queue_full` 0，`dispatch_missed` 1；窗口显示正常
+- `--video` 回归：30 帧短视频全部送检，`processed=30 detections=28`，逐帧行为与改动前一致
+- 运行示例（30 FPS 相机，等效逐帧）：
+
+```sh
+/home/pi/vision/build/autoaim_camera_live /home/pi/.cache/rknn-models/0526_fp16.rknn 0 - --fps 30
+```
+
+- 说明：150 FPS 下送检约 46 FPS，仍未覆盖所有帧；要把「同一条 30 FPS 视频流」的每一帧都送检，需要把相机限帧设为 30（`--fps 30`）或继续提高推理吞吐

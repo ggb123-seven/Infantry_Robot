@@ -57,3 +57,6 @@ BMI088 与 INS 移植处于 EXECUTE：第 1 轮 SPI1 10.5 Mbit/s 和 PF6/TIM10_C
 
 ## #18  task=rk3588s上位机rmoss自瞄接入  phase=PLAN
 2026-12-17 接续快速移动目标漏检排查：板端 `ssh pi@www` 已恢复；12-16 实时检测日志随 10:21 UTC 重启从 `/tmp` 丢失，但前一调试会话记录显示 100,739 帧仅 9,018 帧送检、91,710 帧被 `latest_frame_overwritten` 跳过，约 150 FPS 采集对应 13–14 FPS 推理。刚在板上重跑 8 秒复现：1,000 帧中 88 帧送检（8.8%），相邻送检帧号间隔中位 12（约 80 ms），日志保留在板端 `/home/pi/vision/logs/live_trace_20261217_104911.log`。耗时拆分：预处理 5.15 ms、`rknn_inputs_set` 12.02 ms、`rknn_run` 28.8–57.5 ms、输出读取 3.5 ms、额外复制约 2.7 ms、解码扫描 4.25 ms；3 个 RKNN 实例并发吞吐约 35.2 FPS，2 个约 21.9 FPS。结论：只取最新帧导致约 91% 的帧被跳过，是第一根因；尚未改动源码，候选修复为降低单帧开销、3 上下文并行推理、有界队列顺序取帧。详见 `docs/validation/autoaim_live_frame_skip_20261217.md`。
+
+## #19  task=rk3588s上位机rmoss自瞄接入  phase=PLAN
+2026-12-17 已实现并板端验证实时检测优化：`rknn_yolo` 改 FLOAT16 NHWC 直通输入、原生 FLOAT16 输出直读并复用画布，10 张 eval10 图检测输出与改前逐字节一致，`processing_ms` 由 58.2–100.3 ms 降到 42.2–77.9 ms；`autoaim_camera_live` 增加 3 路 RKNN 上下文并行、12 帧有界队列与 `--fps` 参数，150 FPS 下送检由 12–14 FPS 提到 44–48 FPS（仍丢 704/1110），`--fps 30` 时 224 源帧送检 223、队列丢帧与 dispatched missed 均为 0、源/推理均为 30 FPS；xvfb 窗口模式与 `--video` 回归通过。先前已本地提交 976ef06 并尝试 push，schannel SEC_E_NO_CREDENTIALS 失败，新改动仅本地提交。

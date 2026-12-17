@@ -52,24 +52,20 @@ private:
     rknn_context context_ = 0;
     bool initialized_ = false;
     std::vector<uint8_t> model_data_;
+    cv::Mat canvas_;              /* 640×640 BGR 复用画布 */
+    cv::Mat rgb_;                 /* 640×640 RGB 复用画布 */
+    cv::Mat half_input_;          /* 640×640×3 FLOAT16 NHWC 输入缓冲 */
+    uint32_t scaled_width_ = 0U;  /* 当前缩放区域宽度，单位：像素 */
+    uint32_t scaled_height_ = 0U; /* 当前缩放区域高度，单位：像素 */
 
     /**
-     * @brief 执行图像预处理和 RKNN 推理
+     * @brief 解码模型的 FLOAT16 输出并筛选装甲板
      *
-     * @param bgr_image 输入 BGR 图像
-     * @param inference_ms NPU 单次推理耗时，单位：ms
-     * @return std::vector<float> 模型输出张量
-     */
-    std::vector<float> Infer(const cv::Mat &bgr_image, double &inference_ms);
-
-    /**
-     * @brief 解码模型输出并筛选装甲板
-     *
-     * @param output 模型输出张量
+     * @param output 模型原生 FLOAT16 输出缓冲区
      * @param bgr_image 输入 BGR 图像
      * @return std::vector<Armor> 原图坐标系下的检测结果
      */
-    std::vector<Armor> Decode(const std::vector<float> &output, const cv::Mat &bgr_image);
+    std::vector<Armor> Decode(const uint16_t *output, const cv::Mat &bgr_image);
 };
 }
 
