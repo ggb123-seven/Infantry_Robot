@@ -54,6 +54,38 @@ else()
   message(STATUS "未找到 MVS SDK，跳过相机模块（可用 -DMVS_ROOT=... 指定）")
 endif()
 
+# 离线自瞄评估：依赖 RKNN Runtime、OpenCV 和 Eigen，缺少时不影响链路构建
+set(EIGEN3_ROOT "" CACHE PATH "Eigen 头文件根目录")
+find_package(OpenCV QUIET COMPONENTS core imgproc imgcodecs dnn)
+set(AUTO_AIM_OPENCV_BASE_FOUND ${OpenCV_FOUND})
+set(AUTO_AIM_OPENCV_LIBS ${OpenCV_LIBS})
+set(AUTO_AIM_OPENCV_INCLUDE_DIRS ${OpenCV_INCLUDE_DIRS})
+find_package(OpenCV QUIET COMPONENTS highgui videoio)
+find_path(AUTO_AIM_EIGEN_INCLUDE_DIR Eigen/Dense
+  HINTS ${EIGEN3_ROOT}/include/eigen3 /usr/include/eigen3)
+find_path(AUTO_AIM_RKNN_INCLUDE_DIR rknn_api.h HINTS /usr/include /usr/local/include)
+find_library(AUTO_AIM_RKNN_LIBRARY NAMES rknnrt HINTS /lib /usr/lib /usr/lib/aarch64-linux-gnu)
+if(AUTO_AIM_OPENCV_BASE_FOUND AND AUTO_AIM_EIGEN_INCLUDE_DIR AND AUTO_AIM_RKNN_INCLUDE_DIR AND AUTO_AIM_RKNN_LIBRARY)
+  add_library(vision_auto_aim STATIC auto_aim/armor.cpp auto_aim/rknn_yolo.cpp)
+  target_include_directories(vision_auto_aim PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${AUTO_AIM_OPENCV_INCLUDE_DIRS}
+    ${AUTO_AIM_EIGEN_INCLUDE_DIR}
+    ${AUTO_AIM_RKNN_INCLUDE_DIR})
+  target_link_libraries(vision_auto_aim PUBLIC ${AUTO_AIM_OPENCV_LIBS} ${AUTO_AIM_RKNN_LIBRARY})
+
+  add_executable(autoaim_image_eval apps/autoaim_image_eval.cpp)
+  target_link_libraries(autoaim_image_eval PRIVATE vision_auto_aim)
+else()
+  message(STATUS "未找到离线自瞄评估依赖，跳过 autoaim_image_eval")
+endif()
+
+# 实时相机检测：同时具备 MVS 相机与 RKNN 推理依赖时构建
+if(TARGET vision_camera AND TARGET vision_auto_aim AND OpenCV_FOUND)
+  add_executable(autoaim_camera_live apps/autoaim_camera_live.cpp)
+  target_link_libraries(autoaim_camera_live PRIVATE vision_camera vision_auto_aim opencv_highgui opencv_videoio)
+endif()
+
 # 协议单元测试：脱机运行，不需要下位机
 enable_testing()
 add_executable(test_protocol tests/test_protocol.cpp)

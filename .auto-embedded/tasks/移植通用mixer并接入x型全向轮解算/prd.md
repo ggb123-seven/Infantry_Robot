@@ -35,3 +35,7 @@
 - [x] `review:true` 修改 `CMakeLists.txt` 纳入 `User/component/mixer.c`，不修改 BSP、Device、CubeMX、`.ioc` 和 CAN 通信路径；验证 Debug CMake 完整构建
 - [x] `review:false` 逐文件执行 `AGENTS.md`、`agent.md` 复读与格式检查，最终运行运动学主机测试、`python .auto-embedded/scripts/check.py`、`.auto-embedded/scripts/arch-check.ps1` 和 Debug 构建，记录验证证据
 - [ ] `review:true` 上板前按 ID1 左前、ID2 左后、ID3 右后、ID4 右前做架空低速点动，依次验证纯 `+vx`、纯 `+vy`、纯 `+wz`；任何轮位或符号不符时只修正集中映射，不修改 PID 符号
+
+## 验收记录
+- 用户确认任务已完成并验收完毕
+- 本次仅更新任务状态，未修改源码
