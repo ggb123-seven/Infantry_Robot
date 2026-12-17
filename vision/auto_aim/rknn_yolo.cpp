@@ -20,7 +20,6 @@ namespace auto_aim
 {
 namespace
 {
-constexpr int kInputSide = 640;
 constexpr float kScoreThreshold = 0.7F;
 constexpr float kNmsThreshold = 0.3F;
 constexpr float kMinimumConfidence = 0.8F;
@@ -137,13 +136,19 @@ RknnYolo::RknnYolo(const std::string &model_path)
         {
             throw RknnFailure("查询模型输入属性", status);
         }
-        if (input_attr.n_elems != kInputElements)
+        if (input_attr.n_dims != 4U || input_attr.dims[0] != 1U || input_attr.dims[1] != input_attr.dims[2] ||
+            input_attr.dims[3] != 3U)
         {
-            throw std::runtime_error("模型输入元素数与 640×640 RGB 约定不一致");
+            throw std::runtime_error("模型输入必须为 [1,边长,边长,3]");
         }
         if (input_attr.fmt != RKNN_TENSOR_NHWC || input_attr.type != RKNN_TENSOR_FLOAT16)
         {
             throw std::runtime_error("模型输入必须为 NHWC FLOAT16");
+        }
+        input_side_ = input_attr.dims[1];
+        if (input_attr.n_elems != static_cast<uint64_t>(input_side_) * input_side_ * 3U)
+        {
+            throw std::runtime_error("模型输入元素数与输入边长约定不一致");
         }
 
         rknn_tensor_attr output_attr{};
@@ -153,21 +158,21 @@ RknnYolo::RknnYolo(const std::string &model_path)
         {
             throw RknnFailure("查询模型输出属性", status);
         }
-        if (output_attr.n_dims != 3U || output_attr.dims[0] != 1U ||
-            output_attr.dims[1] != kCandidateCount || output_attr.dims[2] != kFeatureCount ||
-            output_attr.n_elems != kCandidateCount * kFeatureCount)
+        if (output_attr.n_dims != 3U || output_attr.dims[0] != 1U || output_attr.dims[2] != kFeatureCount ||
+            output_attr.n_elems != output_attr.dims[1] * kFeatureCount)
         {
-            throw std::runtime_error("模型输出形状与 [1,25200,22] 约定不一致");
+            throw std::runtime_error("模型输出形状必须为 [1,候选数,22]");
         }
         if (output_attr.type != RKNN_TENSOR_FLOAT16)
         {
             throw std::runtime_error("模型输出必须为 FLOAT16");
         }
+        candidate_count_ = output_attr.dims[1];
 
         /* 预分配复用缓冲，避免每帧反复清零、分配和转换输出 */
-        canvas_ = cv::Mat::zeros(kInputSide, kInputSide, CV_8UC3);
-        rgb_ = cv::Mat::zeros(kInputSide, kInputSide, CV_8UC3);
-        half_input_.create(kInputSide, kInputSide, CV_16FC3);
+        canvas_ = cv::Mat::zeros(static_cast<int>(input_side_), static_cast<int>(input_side_), CV_8UC3);
+        rgb_ = cv::Mat::zeros(static_cast<int>(input_side_), static_cast<int>(input_side_), CV_8UC3);
+        half_input_.create(static_cast<int>(input_side_), static_cast<int>(input_side_), CV_16FC3);
     }
     catch (...)
     {
@@ -200,8 +205,8 @@ RknnYolo::~RknnYolo()
  */
 std::vector<Armor> RknnYolo::Detect(const cv::Mat &bgr_image, double &inference_ms)
 {
-    const double scale = std::min(static_cast<double>(kInputSide) / bgr_image.rows,
-                                  static_cast<double>(kInputSide) / bgr_image.cols);
+    const double scale = std::min(static_cast<double>(input_side_) / bgr_image.rows,
+                                  static_cast<double>(input_side_) / bgr_image.cols);
     const int resized_width = static_cast<int>(bgr_image.cols * scale);
     const int resized_height = static_cast<int>(bgr_image.rows * scale);
     /* 输入尺寸变化时清空复用画布，避免补黑区域残留上一帧内容 */
@@ -253,7 +258,7 @@ std::vector<Armor> RknnYolo::Detect(const cv::Mat &bgr_image, double &inference_
         throw RknnFailure("读取模型输出", status);
     }
 
-    const uint32_t expected_bytes = kCandidateCount * kFeatureCount * sizeof(uint16_t);
+    const uint32_t expected_bytes = candidate_count_ * kFeatureCount * sizeof(uint16_t);
     if (result.size < expected_bytes)
     {
         rknn_outputs_release(context_, 1U, &result);
@@ -283,8 +288,8 @@ std::vector<Armor> RknnYolo::Detect(const cv::Mat &bgr_image, double &inference_
  */
 std::vector<Armor> RknnYolo::Decode(const uint16_t *output, const cv::Mat &bgr_image)
 {
-    const double scale = std::min(static_cast<double>(kInputSide) / bgr_image.rows,
-                                  static_cast<double>(kInputSide) / bgr_image.cols);
+    const double scale = std::min(static_cast<double>(input_side_) / bgr_image.rows,
+                                  static_cast<double>(input_side_) / bgr_image.cols);
     std::vector<int> color_ids;
     std::vector<int> name_ids;
     std::vector<float> confidences;
@@ -292,7 +297,7 @@ std::vector<Armor> RknnYolo::Decode(const uint16_t *output, const cv::Mat &bgr_i
     std::vector<std::vector<cv::Point2f>> armor_points;
 
     /* 先按置信度过滤，再展开高分候选并检查全部字段 */
-    for (uint32_t row_index = 0U; row_index < kCandidateCount; ++row_index)
+    for (uint32_t row_index = 0U; row_index < candidate_count_; ++row_index)
     {
         const uint16_t *row = output + row_index * kFeatureCount;
         const float logit = HalfToFloat(row[8]);

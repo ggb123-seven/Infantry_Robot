@@ -45,18 +45,18 @@ public:
     std::vector<Armor> Detect(const cv::Mat &bgr_image, double &inference_ms);
 
 private:
-    static constexpr uint32_t kInputElements = 640U * 640U * 3U;
-    static constexpr uint32_t kCandidateCount = 25200U;
     static constexpr uint32_t kFeatureCount = 22U;
 
     rknn_context context_ = 0;
     bool initialized_ = false;
     std::vector<uint8_t> model_data_;
-    cv::Mat canvas_;              /* 640×640 BGR 复用画布 */
-    cv::Mat rgb_;                 /* 640×640 RGB 复用画布 */
-    cv::Mat half_input_;          /* 640×640×3 FLOAT16 NHWC 输入缓冲 */
-    uint32_t scaled_width_ = 0U;  /* 当前缩放区域宽度，单位：像素 */
-    uint32_t scaled_height_ = 0U; /* 当前缩放区域高度，单位：像素 */
+    cv::Mat canvas_;                 /* 模型输入边长的 BGR 复用画布 */
+    cv::Mat rgb_;                    /* 模型输入边长的 RGB 复用画布 */
+    cv::Mat half_input_;             /* FLOAT16 NHWC 输入缓冲 */
+    uint32_t input_side_ = 0U;       /* 模型输入边长，单位：像素 */
+    uint32_t candidate_count_ = 0U;  /* 模型候选框数量，单位：个 */
+    uint32_t scaled_width_ = 0U;     /* 当前缩放区域宽度，单位：像素 */
+    uint32_t scaled_height_ = 0U;    /* 当前缩放区域高度，单位：像素 */
 
     /**
      * @brief 解码模型的 FLOAT16 输出并筛选装甲板

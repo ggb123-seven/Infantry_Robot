@@ -114,3 +114,46 @@
 - 当前把 `kCameraWorkers` 默认改为 6；配合 `--fps 60`，8 秒只有 2 帧 `dispatch_missed`、没有队列丢帧
 - 推荐复测命令：`autoaim_camera_live <模型> 0 - --fps 60`
 - 150 FPS 下仍不能全帧：送检上限约 70 FPS，需要继续降低单帧计算量（RGA 预处理、降输入分辨率、轻量模型等）才可能接近 150 FPS
+
+## 2026-12-17 第三轮：416×416 模型
+
+### 模型转换
+
+- 直接对 `0526.onnx` 用 `load_onnx(input_size_list=[[1,3,416,416]])` 后 `build` 会因 Reshape 维度写死失败（输入从 640 变 416 后仍请求 80×80/40×40/20×20）
+- 按 416 的网格 52/26/13 修改 3 个 Reshape 形状初值，并按原 stride（8/16/32）重新生成 3 个 Add 的 grid 常量（`(1,1,80,80,22)` → `(1,1,52,52,22)` 等），输入维度改 416 后 ONNX checker 通过
+- 板端 `/home/pi/.venvs/rknn-toolkit2-2.3.0` 转换成功：
+  - `/home/pi/.cache/rknn-models/0526_416.onnx`，3,933,042 B，SHA-256 `f4f630ec02bc430c0ca30b2e6cb291087c2d96da104b3c2fd6d64141eb07b3c6`
+  - `/home/pi/.cache/rknn-models/0526_416_fp16.rknn`，5,161,974 B，SHA-256 `0587cdf86332515220dd7d0846e1f358d29031aa1ff9ebf73beae29bed8ebdba`
+- 转换脚本与日志保存在任务目录 `tmp_model416_20261217/`（`make_res_onnx.py`、`convert_0526_onnx.py`、`convert_416.log`）
+- `RknnYolo` 改为从模型属性读取 `input_side_` 和 `candidate_count_`，不再写死 640 与 25200；640 模型回归检测输出不变
+
+### 精度冒烟（同一序列 10 张、模型自动标签，不是独立测试集）
+
+| 模型 | TP | FP | FN | 颜色正确 | 编号正确 |
+|---|---:|---:|---:|---:|---:|
+| 640 | 18 | 4 | 0 | 18/18 | 18/18 |
+| 416 | 18 | 2 | 0 | 18/18 | 18/18 |
+
+- 416 少掉的两个框分别是 019100 中心 (354.5,289.1) 和 022280 出界框（中心 x=2.5，角点含负坐标），都是 640 原有误检
+- 样本只有 10 张、同序列、自动标签，不能据此宣称精度提高；还需要独立样本复核
+
+### 吞吐（416 模型，150 FPS，8 秒）
+
+| worker 数 | inference_fps | 送检 / 源帧 | queue_full | dispatch_missed |
+|---:|---:|---:|---:|---:|
+| 3 | 92.9 | 713 / 1103 | 326 | 63 |
+| 4 | 113.9 | 864 / 1112 | 200 | 46 |
+| 5 | 127.0 | 948 / 1107 | 109 | 49 |
+| 6 | 126–134 | 1000 / 1102 | 52 | 49 |
+| 8 | 138.9 | 1047 / 1106 | 0 | 58 |
+| 10 | 约 136 | 1057 / 1099 | 0 | 39 |
+
+- 主循环的轮询等待从 1 ms 改成 200 µs 后（worker=8）：送检 1063 / 1104，`dispatch_missed` 40（原 58），末秒 142 FPS
+- 最终把 `kCameraWorkers` 设为 10 并保留 200 µs 轮询，150 FPS / 8 秒：**送检 1072 / 1102（97.3%）**，`queue_full` 4，`dispatch_missed` 25，每秒 `inference_fps` 143.8–149.0
+- 同配置 60 FPS / 8 秒：送检 449 / 450，`queue_full` 0，`dispatch_missed` 0，`source_fps` 60.0
+- xvfb 窗口模式 60 FPS：送检 309 / 335（92%），`queue_full` 0，`dispatch_missed` 25；窗口刷新仍拖慢取帧调度
+- 复测命令：
+
+```sh
+/home/pi/vision/build/autoaim_camera_live /home/pi/.cache/rknn-models/0526_416_fp16.rknn 0 - --fps 150
+```

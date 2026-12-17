@@ -1,5 +1,5 @@
 /* 从海康相机或视频文件取图并执行 RKNN 装甲板检测
- * 数据流：相机取像线程发布帧 -> 调度循环入队 -> 六个 RKNN 上下文并行检测 -> 控制台与窗口；视频文件逐帧检测
+ * 数据流：相机取像线程发布帧 -> 调度循环入队 -> 十个 RKNN 上下文并行检测 -> 控制台与窗口；视频文件逐帧检测
  */
 /* Includes --- */
 #include "auto_aim/rknn_yolo.hpp"
@@ -27,8 +27,8 @@
 /* Private define --- */
 namespace
 {
-/* RK3588S 三个 NPU 核共配六个 RKNN 上下文，每个核两个上下文轮流提交；队列约缓冲最近 80 ms 的帧 */
-constexpr int kCameraWorkers = 6;                 /* 相机模式工作线程数，单位：个 */
+/* RK3588S 三个 NPU 核共配十个 RKNN 上下文，用多上下文填满 NPU 与 CPU 预处理的间隙；队列约缓冲最近 80 ms 的帧 */
+constexpr int kCameraWorkers = 10;                /* 相机模式工作线程数，单位：个 */
 constexpr std::size_t kFrameQueueCapacity = 12U;  /* 相机帧队列容量，单位：帧 */
 constexpr int kDisplayIntervalMs = 33;            /* 窗口最小刷新间隔，单位：ms */
 
@@ -349,7 +349,7 @@ int main(int argc, char **argv)
         }
         else
         {
-            /* 相机模式：调度线程只负责取帧入队，六个工作线程并行推理 */
+            /* 相机模式：调度线程只负责取帧入队，十个工作线程并行推理 */
             std::mutex queue_mutex;
             std::condition_variable queue_cv;
             std::deque<vision::CameraFrame> frame_queue;
@@ -494,8 +494,8 @@ int main(int argc, char **argv)
                 }
                 else
                 {
-                    /* 等待取像线程发布下一帧，避免忙等占用处理器 */
-                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    /* 等待取像线程发布下一帧，200 us 轮询避免 1 ms 睡眠错过 150 FPS 的帧 */
+                    std::this_thread::sleep_for(std::chrono::microseconds(200));
                 }
 
                 if (show_window)

@@ -63,3 +63,6 @@ BMI088 与 INS 移植处于 EXECUTE：第 1 轮 SPI1 10.5 Mbit/s 和 PF6/TIM10_C
 
 ## #20  task=rk3588s上位机rmoss自瞄接入  phase=PLAN
 2026-12-17 按“一个个尝试”继续：显式 `rknn_set_core_mask` 绑 NPU 0/1/2 对 150 FPS 无提升（45–48 FPS 对 44–48）已回退；后台无窗口无快照时跳过 clone+DrawDetections 后 150 FPS 送检 371/1113（+3%）；worker 数扫描 3→4→5→6→8→10→12→16 的 inference_fps 约 46→59→64→63→68→70→74→72，8 个后饱和，process 延迟涨到 100–278 ms。最终把 `kCameraWorkers` 设为 6：`--fps 60` 时 449 源帧送检 446、queue_full 0、dispatch_missed 2，推理 59–60 FPS，基本全帧；`--fps 100`（8 worker）512/742，`--fps 150` 490/1103。150 FPS 仍不能全帧（上限约 70 FPS）。
+
+## #21  task=rk3588s上位机rmoss自瞄接入  phase=PLAN
+2026-12-17 第三轮降输入分辨率：按 416 网格 52/26/13 改 ONNX Reshape 形状初值并按 stride 8/16/32 重生成 Add grid 常量后，板端 Toolkit2 2.3.0 转换出 `0526_416_fp16.rknn`（5,161,974 B，SHA-256 0587cdf8…）及 `0526_416.onnx`；`RknnYolo` 改为从模型属性读取 input_side_/candidate_count_，640 输出不变。eval10 自动标签冒烟：640 TP18 FP4 FN0，416 TP18 FP2 FN0。416 模型 150 FPS 下 worker 3→92.9、6→126–134、8→138.9、10→约 136 FPS；主循环 sleep 1ms→200us 后 w10 送检 1072/1102（97.3%）、queue_full 4、dispatch_missed 25、每秒 inference 143.8–149.0 FPS；60 FPS 449/450、queue_full 0、missed 0；xvfb 窗口 60 FPS 309/335、missed 25。最终 kCameraWorkers=10 并保留 200us 轮询；产物在任务 `tmp_model416_20261217/`。
