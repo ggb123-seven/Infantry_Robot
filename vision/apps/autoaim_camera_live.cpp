@@ -1,5 +1,5 @@
 /* 从海康相机或视频文件取图并执行 RKNN 装甲板检测
- * 数据流：相机取像线程发布帧 -> 调度循环入队 -> 三个 RKNN 上下文并行检测 -> 控制台与窗口；视频文件逐帧检测
+ * 数据流：相机取像线程发布帧 -> 调度循环入队 -> 六个 RKNN 上下文并行检测 -> 控制台与窗口；视频文件逐帧检测
  */
 /* Includes --- */
 #include "auto_aim/rknn_yolo.hpp"
@@ -27,8 +27,8 @@
 /* Private define --- */
 namespace
 {
-/* RK3588S 三个 NPU 核各配一个 RKNN 上下文；队列约缓冲最近 80 ms 的 4.6 MB 帧 */
-constexpr int kCameraWorkers = 3;                 /* 相机模式工作线程数，单位：个 */
+/* RK3588S 三个 NPU 核共配六个 RKNN 上下文，每个核两个上下文轮流提交；队列约缓冲最近 80 ms 的帧 */
+constexpr int kCameraWorkers = 6;                 /* 相机模式工作线程数，单位：个 */
 constexpr std::size_t kFrameQueueCapacity = 12U;  /* 相机帧队列容量，单位：帧 */
 constexpr int kDisplayIntervalMs = 33;            /* 窗口最小刷新间隔，单位：ms */
 
@@ -349,7 +349,7 @@ int main(int argc, char **argv)
         }
         else
         {
-            /* 相机模式：调度线程只负责取帧入队，三个工作线程并行推理 */
+            /* 相机模式：调度线程只负责取帧入队，六个工作线程并行推理 */
             std::mutex queue_mutex;
             std::condition_variable queue_cv;
             std::deque<vision::CameraFrame> frame_queue;
@@ -402,15 +402,18 @@ int main(int argc, char **argv)
                         std::printf("TRACE source_seq=%llu inference=1 detections=%zu npu_ms=%.1f\n",
                                     static_cast<unsigned long long>(job.seq), armors.size(), inference_ms);
 
-                        /* 生成带标注的帧并保留帧号最大的结果用于显示和快照 */
-                        cv::Mat annotated_frame = image.clone();
-                        DrawDetections(annotated_frame, armors);
+                        /* 仅在需要显示或保存快照时生成标注帧，后台检测不做整帧克隆和绘制 */
+                        if (show_window || snapshot_path != nullptr)
                         {
-                            std::lock_guard<std::mutex> lock(display_mutex);
-                            if (job.seq >= display_seq)
+                            cv::Mat annotated_frame = image.clone();
+                            DrawDetections(annotated_frame, armors);
                             {
-                                display_annotated = std::move(annotated_frame);
-                                display_seq = job.seq;
+                                std::lock_guard<std::mutex> lock(display_mutex);
+                                if (job.seq >= display_seq)
+                                {
+                                    display_annotated = std::move(annotated_frame);
+                                    display_seq = job.seq;
+                                }
                             }
                         }
                         processed_count.fetch_add(1U);

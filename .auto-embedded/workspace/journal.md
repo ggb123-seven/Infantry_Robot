@@ -60,3 +60,6 @@ BMI088 与 INS 移植处于 EXECUTE：第 1 轮 SPI1 10.5 Mbit/s 和 PF6/TIM10_C
 
 ## #19  task=rk3588s上位机rmoss自瞄接入  phase=PLAN
 2026-12-17 已实现并板端验证实时检测优化：`rknn_yolo` 改 FLOAT16 NHWC 直通输入、原生 FLOAT16 输出直读并复用画布，10 张 eval10 图检测输出与改前逐字节一致，`processing_ms` 由 58.2–100.3 ms 降到 42.2–77.9 ms；`autoaim_camera_live` 增加 3 路 RKNN 上下文并行、12 帧有界队列与 `--fps` 参数，150 FPS 下送检由 12–14 FPS 提到 44–48 FPS（仍丢 704/1110），`--fps 30` 时 224 源帧送检 223、队列丢帧与 dispatched missed 均为 0、源/推理均为 30 FPS；xvfb 窗口模式与 `--video` 回归通过。先前已本地提交 976ef06 并尝试 push，schannel SEC_E_NO_CREDENTIALS 失败，新改动仅本地提交。
+
+## #20  task=rk3588s上位机rmoss自瞄接入  phase=PLAN
+2026-12-17 按“一个个尝试”继续：显式 `rknn_set_core_mask` 绑 NPU 0/1/2 对 150 FPS 无提升（45–48 FPS 对 44–48）已回退；后台无窗口无快照时跳过 clone+DrawDetections 后 150 FPS 送检 371/1113（+3%）；worker 数扫描 3→4→5→6→8→10→12→16 的 inference_fps 约 46→59→64→63→68→70→74→72，8 个后饱和，process 延迟涨到 100–278 ms。最终把 `kCameraWorkers` 设为 6：`--fps 60` 时 449 源帧送检 446、queue_full 0、dispatch_missed 2，推理 59–60 FPS，基本全帧；`--fps 100`（8 worker）512/742，`--fps 150` 490/1103。150 FPS 仍不能全帧（上限约 70 FPS）。
